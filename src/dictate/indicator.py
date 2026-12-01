@@ -48,10 +48,11 @@ def read_state(path: Path | None = None, now: float | None = None) -> str | None
     return state
 
 
-def label_for(state: str, computer_audio: bool = False) -> str:
+def label_for(state: str, computer_audio: bool = False, waiting: bool = False) -> str:
     if state == "working":
         return "Transcribing…"
-    return "Recording computer audio" if computer_audio else "Recording"
+    label = "Recording computer audio" if computer_audio else "Recording"
+    return f"{label} · typing waits for your first window" if waiting else label
 
 
 class Indicator:
@@ -61,25 +62,29 @@ class Indicator:
         self.enabled = enabled
         self._path = path or state_path()
         self._state = ""
+        self._label = ""
         self._touched = 0.0
         self._badge: Any = None
         self._lock = threading.Lock()
         with contextlib.suppress(OSError):
             self._path.unlink(missing_ok=True)  # left over from a crash
 
-    def show(self, state: str, *, computer_audio: bool = False) -> None:
+    def show(self, state: str, *, computer_audio: bool = False, waiting: bool = False) -> None:
         state = state if state in ("listening", "working") else ""
+        label = label_for(state, computer_audio, waiting) if state else ""
         with self._lock:
-            if state == self._state:
+            if (state, label) == (self._state, self._label):
                 return
-            self._state = state
-        self._write(state)
+            changed = state != self._state
+            self._state, self._label = state, label
+        if changed:
+            self._write(state)
         if not self.enabled:
             return
         try:
             badge = self._get_badge()
             if badge is not None:
-                badge.show(state, label_for(state, computer_audio) if state else "")
+                badge.show(state, label)
         except Exception:
             log.debug("recording badge failed", exc_info=True)
 
@@ -362,7 +367,7 @@ class MacBadge:
 
     def _show(self, state: str, text: str) -> None:
         try:
-            from AppKit import NSColor, NSMakePoint, NSScreen
+            from AppKit import NSColor, NSMakePoint, NSMakeRect, NSScreen
 
             if not state:
                 if self._panel is not None:
@@ -373,7 +378,9 @@ class MacBadge:
             r, g, b = (1.0, 0.27, 0.23) if state == "listening" else (1.0, 0.70, 0.25)
             self._dot.setTextColor_(NSColor.colorWithCalibratedRed_green_blue_alpha_(r, g, b, 1.0))
             self._label.setStringValue_(text)
-            width = 44 + self._label.attributedStringValue().size().width
+            text_width = self._label.attributedStringValue().size().width
+            self._label.setFrame_(NSMakeRect(32, 6, text_width + 8, 17))
+            width = 44 + text_width
             frame = self._panel.frame()
             frame.size.width = width
             self._panel.setFrame_display_(frame, True)

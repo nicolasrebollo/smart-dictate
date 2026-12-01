@@ -71,6 +71,42 @@ class MacInserter:
                 self._timer.start()
         return InsertOutcome("paste", True)
 
+    # -- typing as you speak (typer.Screen): on the Mac, a "window" is the app in front ------------------
+    def window(self) -> int:
+        from dictate.hotkeys_mac import front_app
+
+        return front_app()
+
+    def clicks(self) -> int:
+        from dictate.hotkeys_mac import mouse_clicks
+
+        return mouse_clicks()
+
+    def can_type(self) -> bool:
+        return True
+
+    def type_text(self, text: str) -> None:
+        from dictate.hotkeys_mac import type_text
+
+        type_text(text)
+
+    def backspace(self, count: int) -> None:
+        from dictate.hotkeys_mac import press_backspace
+
+        press_backspace(count)
+
+    def bring_back(self, window: int) -> bool:
+        from dictate.hotkeys_mac import bring_app_to_front
+
+        return bring_app_to_front(window)
+
+    def copy(self, text: str) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = self._saved = self._ours = None  # this text stays on the clipboard
+            _pbcopy(text)
+
     def _restore(self) -> None:
         with self._lock:
             saved, ours = self._saved, self._ours

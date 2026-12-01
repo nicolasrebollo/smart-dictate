@@ -4,12 +4,14 @@ from a worker thread, never from the tray's own thread."""
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import logging
 import queue
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +164,7 @@ def _win(
     root.lift()
     root.focus_force()
     root.mainloop()
+    gc.disable()  # until _free_tk_here has freed this window's objects
     return result[0]
 
 
@@ -255,13 +258,25 @@ def _win_progress[T](title: str, task: Callable[[Callable[[str, float | None], N
     return value
 
 
+@contextlib.contextmanager
+def _free_tk_here() -> Iterator[None]:
+    """Tk's objects must be freed on the thread that made them. If another thread's garbage collection gets
+    to them first, Tcl stops the whole program (and a dictation may be going on)."""
+    try:
+        yield
+    finally:
+        gc.collect()
+        gc.enable()
+
+
 def _dialog(
     title: str, text: str, buttons: tuple[str, ...], default: str, entry: str | None, secret: bool = False
 ) -> str | None:
     try:
         if sys.platform == "darwin":
             return _mac(title, text, buttons, entry, secret)
-        return _win(title, text, buttons, default, entry, secret)
+        with _free_tk_here():
+            return _win(title, text, buttons, default, entry, secret)
     except Exception:
         log.exception("could not show a dialog: %s", text)
         return None

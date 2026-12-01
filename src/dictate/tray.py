@@ -85,6 +85,7 @@ class Controls(Protocol):
     def check_updates(self) -> None: ...
     def open_notes(self) -> None: ...
     def open_settings(self) -> None: ...
+    def quit_from_menu(self) -> None: ...
     def stop(self) -> None: ...
 
 
@@ -162,7 +163,7 @@ class Tray:
             items.append(Item("Check for updates…", later(controls.check_updates)))
         items += [
             Item("Advanced settings…", later(controls.open_settings)),
-            Item("Quit Dictate", lambda *_: self._quit()),
+            Item("Quit Dictate", later(controls.quit_from_menu)),
         ]
         self.icon = pystray.Icon("dictate", self._images["offline"], "Dictate", Menu(*items))
 

@@ -22,6 +22,7 @@ from dictate import models
 from dictate.cleanup.incremental import IncrementalCleaner, join_chunks
 from dictate.cleanup.llm_cleanup import Cleaner
 from dictate.config import LANGUAGES, Config
+from dictate.live import LiveText
 from dictate.pipeline import Pipeline
 from dictate.streaming import ASRWorker, StreamConfig, StreamingSession
 from dictate.timing import Timings
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Result:
-    text: str  # what to insert ("" = nothing was said; typing as you speak: what's left to type)
+    text: str  # what to insert ("" = nothing was said; with on_text: only what's left to type)
     heard: str  # raw speech recognition
     mode: str  # cleaned | rules | raw | fallback | empty
     ms: float  # time from "stop" to result, on the server
@@ -71,6 +72,10 @@ class Engine:
                 self.llm = None
         self.lock = threading.Lock()
         self.worker = ASRWorker(self.asr, self.lock)
+        # An online service takes a second or so per answer: guesses at the words being spoken get a
+        # thread of their own, so a finished phrase never waits behind one.
+        self.device = getattr(self.asr, "device", "cpu")
+        self.peek_worker = ASRWorker(self.asr, threading.Lock()) if self.device == "cloud" else self.worker
         on_gpu = getattr(self.asr, "device", "cpu") == "cuda"
         self._keep_warm = KeepWarm(self.asr, self.lock) if (cfg.asr.keep_warm and on_gpu) else None
         self._active = 0
@@ -91,14 +96,21 @@ class Engine:
                 (self._keep_warm.start if self._active > 0 else self._keep_warm.stop)()
 
     def session(
-        self, language: str = "en", source: str = "mic", on_text: Callable[[str], None] | None = None
+        self,
+        language: str = "en",
+        source: str = "mic",
+        on_text: Callable[[str], None] | None = None,
+        on_live: Callable[[int, str], None] | None = None,
     ) -> EngineSession:
         """source "computer": the audio is what's playing on the computer (a video, a call), not someone
         dictating, so spoken commands ("new paragraph", "scratch that", "comma") stay words.
 
-        on_text: type as you speak. Each finished sentence is passed to it as soon as it's final (with
-        the space or line break that goes before it), and finish() then returns only what's left."""
-        return EngineSession(self, language if language in LANGUAGES else "en", source, on_text)
+        on_live: type as you speak, word by word (see live.py). on_live(at, text) says that everything from
+        character `at` on is now `text`; finish() returns the whole text.
+
+        on_text: the same for apps from before 0.7, which can't change what they've typed. Each sentence
+        is passed to it once it's final, and finish() returns only what's left."""
+        return EngineSession(self, language if language in LANGUAGES else "en", source, on_text, on_live)
 
     def close(self) -> None:
         if self.llm is not None:
@@ -107,10 +119,16 @@ class Engine:
 
 class EngineSession:
     def __init__(
-        self, engine: Engine, language: str, source: str = "mic", on_text: Callable[[str], None] | None = None
+        self,
+        engine: Engine,
+        language: str,
+        source: str = "mic",
+        on_text: Callable[[str], None] | None = None,
+        on_live: Callable[[int, str], None] | None = None,
     ) -> None:
         self.engine = engine
         self.live = on_text is not None
+        self.words: LiveText | None = None
         self._on_text = on_text
         self._typed: list[str] = []  # the chunks handed to on_text so far
         cfg = copy.deepcopy(engine.cfg)
@@ -119,28 +137,56 @@ class EngineSession:
             cfg.commands.enabled = False
         cleaner = Cleaner(engine.llm, cfg) if engine.llm is not None else None
         self.pipeline = Pipeline(cfg, engine.asr, cleaner)
-        self.incremental: IncrementalCleaner | None = self.pipeline.new_incremental(
-            self._chunk_ready if self.live else None
-        )
-        inc = self.incremental
+        self.incremental: IncrementalCleaner | None = None
+        st = cfg.streaming
+        on_commit: Callable[[int, str], None] | None = None
+        max_segment_s, soft_after_s, overlap_s, peek_s = st.max_segment_s, 0.0, 0.0, 0.0
+        if on_live is not None:
+            self.words = self._live_text(cfg, on_live)
+            on_commit = self.words.commit
+            # Phrases end sooner, so the guesses (which go over the whole open phrase) stay quick.
+            soft_after_s, overlap_s = st.live_soft_after_s, 1.6
+            max_segment_s = min(max_segment_s, 20.0 if engine.device == "cuda" else 10.0)
+            peek_s = (st.live_every_ms or {"cuda": 350, "cloud": 2000}.get(engine.device, 600)) / 1000
+        else:
+            self.incremental = self.pipeline.new_incremental(self._chunk_ready if self.live else None)
+            if (inc := self.incremental) is not None:
+                on_commit = lambda _i, text: inc.commit(text)  # noqa: E731
         self.stream = StreamingSession(
             engine.worker,
             StreamConfig(
                 threshold=cfg.vad.threshold, pause_ms=cfg.streaming.segment_pause_ms,
-                min_segment_s=cfg.streaming.min_segment_s, max_segment_s=cfg.streaming.max_segment_s,
+                min_segment_s=st.min_segment_s, max_segment_s=max_segment_s, soft_after_s=soft_after_s,
+                overlap_s=overlap_s, peek_every_s=peek_s,
                 pad_ms=cfg.vad.pad_ms, max_pause_ms=cfg.vad.max_pause_ms, min_speech_ms=cfg.vad.min_speech_ms,
             ),
-            on_commit=(lambda _i, text: inc.commit(text)) if inc is not None else None,
+            on_commit=on_commit,
+            on_peek=self.words.guess if self.words is not None else None,
+            peek_worker=engine.peek_worker if self.words is not None else None,
             asr_kwargs=(
                 {"language": language, "vocabulary": tuple(cfg.vocabulary.words)}
                 if getattr(engine.asr, "wants_language", False) else None
             ),
         )  # fmt: skip
+        if self.words is not None:
+            self.words.overlaps = self.stream.overlaps
         self.vad = engine._vad()
         self.vad.reset()
         self._pending = np.zeros(0, dtype=np.float32)
         self._done = False
         engine._activity(+1)
+
+    def _live_text(self, cfg: Config, on_live: Callable[[int, str], None]) -> LiveText:
+        """The cleanup while you speak can take its time: nobody waits for it, the words are already there."""
+        patient = copy.deepcopy(cfg)
+        patient.cleanup.timeout_ms = max(8000, cfg.cleanup.timeout_ms)
+        cleaner = Cleaner(self.engine.llm, patient) if self.engine.llm is not None else None
+        # On the processor alone, cleaning the last stretch a second time would take too long.
+        slow = self.engine.device == "cpu"
+        return LiveText(
+            Pipeline(patient, self.engine.asr, cleaner), on_live,
+            max_words=50 if slow else 80, final_words=0 if slow else 120,
+        )  # fmt: skip
 
     def _chunk_ready(self, res: Any) -> None:
         """A sentence (or a few) is final: type it now, after what's already typed."""
@@ -174,10 +220,12 @@ class EngineSession:
                 texts = self.stream.finalize()
             audio_s = self.stream.audio_s
             if not any(x.strip() for x in texts):
-                if self.incremental is not None:
-                    self.incremental.abandon()
+                self._abandon()
                 return Result("", "", "empty", t.total_ms(), audio_s)
-            if self.live and self.incremental is not None:
+            if self.words is not None:
+                res = self.words.finish(texts[-1], raw=raw, timings=t)
+                rest = res.text
+            elif self.live and self.incremental is not None:
                 res, rest = self.pipeline.finish_live(texts, incremental=self.incremental, raw=raw, timings=t)
             else:
                 res = self.pipeline.finish_stream(texts, incremental=self.incremental, raw=raw, timings=t)
@@ -198,9 +246,14 @@ class EngineSession:
 
     def cancel(self) -> None:
         self.stream.cancel()
+        self._abandon()
+        self._release()
+
+    def _abandon(self) -> None:
         if self.incremental is not None:
             self.incremental.abandon()
-        self._release()
+        if self.words is not None:
+            self.words.cancel()
 
     def _release(self) -> None:
         if not self._done:

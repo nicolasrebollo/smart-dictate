@@ -189,6 +189,42 @@ class TextInserter:
                 log.warning("clipboard busy; typing instead")
         return self._type(text)
 
+    # -- typing as you speak (typer.Screen) --------------------------------------------------
+    def window(self) -> int:
+        return w.foreground_window()
+
+    def clicks(self) -> int:
+        return w.mouse_clicks()
+
+    def can_type(self) -> bool:
+        """False when the app in front runs as administrator: Windows drops our keys there."""
+        fg = w.foreground_info()
+        return self._self_elevated or not fg.exe or fg.elevated is False
+
+    def type_text(self, text: str) -> None:
+        self._send([*_release_held_modifiers(keep_ctrl=False), *self._keys_for(text)])
+
+    def backspace(self, count: int) -> None:
+        """Held modifiers are let go of in the same step: Ctrl+Backspace would delete whole words."""
+        back = [w.key_input(w.VK_BACK, scan=0x0E), w.key_input(w.VK_BACK, scan=0x0E, flags=w.KEYEVENTF_KEYUP)]
+        self._send([*_release_held_modifiers(keep_ctrl=False), *(back * count)])
+
+    @staticmethod
+    def _send(inputs: list[w.INPUT]) -> None:
+        sent = w.send_inputs(inputs)  # in one call: nothing you press comes in between
+        if sent != len(inputs):
+            raise OSError(f"Windows took only {sent} of {len(inputs)} key events")
+
+    def bring_back(self, window: int) -> bool:
+        return w.bring_to_front(window)
+
+    def copy(self, text: str) -> None:
+        with self._lock:
+            if self._pending_restore is not None:
+                self._pending_restore.cancel()
+            self._pending_restore = self._saved = self._saved_seq = None  # this text stays on the clipboard
+            self._clip.set_text(text)
+
     # -- paste --------------------------------------------------------------------------
     def _paste(self, text: str, *, blocked_hint: bool) -> InsertOutcome:
         with self._lock:
@@ -209,9 +245,10 @@ class TextInserter:
             our_seq = self._clip.set_text(text)
             self._saved_seq = our_seq
 
-        _ready_for_keys(getattr(self, "_live", False), keep_ctrl=True)
+        released = _ready_for_keys(getattr(self, "_live", False), keep_ctrl=True)
         w.send_inputs(
             [
+                *released,
                 w.key_input(w.VK_CONTROL),
                 w.key_input(w.VK_V),
                 w.key_input(w.VK_V, flags=w.KEYEVENTF_KEYUP),
@@ -257,7 +294,12 @@ class TextInserter:
 
     # -- type ---------------------------------------------------------------------------
     def _type(self, text: str) -> InsertOutcome:
-        _ready_for_keys(getattr(self, "_live", False), keep_ctrl=False)
+        inputs = [*_ready_for_keys(getattr(self, "_live", False), keep_ctrl=False), *self._keys_for(text)]
+        sent = w.send_inputs(inputs)
+        ok = sent == len(inputs)
+        return InsertOutcome("type", ok, "" if ok else f"SendInput sent {sent}/{len(inputs)} events")
+
+    def _keys_for(self, text: str) -> list[w.INPUT]:
         inputs: list[w.INPUT] = []
         for ch in text.replace("\r\n", "\n"):
             if ch == "\n":
@@ -270,9 +312,7 @@ class TextInserter:
             for unit in _utf16_units(ch):
                 inputs.append(w.key_input(scan=unit, flags=w.KEYEVENTF_UNICODE))
                 inputs.append(w.key_input(scan=unit, flags=w.KEYEVENTF_UNICODE | w.KEYEVENTF_KEYUP))
-        sent = w.send_inputs(inputs)
-        ok = sent == len(inputs)
-        return InsertOutcome("type", ok, "" if ok else f"SendInput sent {sent}/{len(inputs)} events")
+        return inputs
 
 
 def _utf16_units(ch: str) -> list[int]:
@@ -288,24 +328,35 @@ _HELD_KEYS = (  # (key, extended key flag): the left/right modifiers a hotkey or
 _CTRL_KEYS = ((0xA2, 0), (0xA3, 0x1))
 
 
-def _ready_for_keys(live: bool, *, keep_ctrl: bool) -> None:
+_HELD_FOR_S = 1.0
+_last_held: dict[int, float] = {}  # when each was last seen down
+
+
+def _ready_for_keys(live: bool, *, keep_ctrl: bool) -> list[w.INPUT]:
     if not live:
         _wait_modifiers_released()
-        return
-    _release_held_modifiers(keep_ctrl=keep_ctrl)
+        return []
+    return _release_held_modifiers(keep_ctrl=keep_ctrl)
 
 
-def _release_held_modifiers(*, keep_ctrl: bool) -> None:
-    """Typing as you speak, while the hotkey is still held: tell Windows the held modifiers are up (our
-    hotkey listener ignores these injected key-ups and keeps following the real key). Otherwise Ctrl+V
-    with Right Alt held would be Ctrl+Alt+V. Ctrl can stay down for Ctrl+V."""
+def _release_held_modifiers(*, keep_ctrl: bool) -> list[w.INPUT]:
+    """Typing as you speak, while the hotkey is still held: the keys that tell Windows the held modifiers
+    are up, to send together with what's typed (our hotkey listener ignores these injected key-ups and
+    keeps following the real key). Otherwise Ctrl+V with Right Alt held would be Ctrl+Alt+V. Ctrl can stay
+    down for Ctrl+V.
+
+    A key that's really held repeats, which presses it again at any moment, so one that was down in the
+    last second is let go of too, whatever Windows says right now."""
+    now = time.monotonic()
     keys = [*_HELD_KEYS, *([] if keep_ctrl else _CTRL_KEYS)]
-    held = [(vk, ext) for vk, ext in keys if w.key_is_down(vk)]
-    if not held:
-        return
-    if any(vk in (0xA4, 0xA5) for vk, _ in held):
-        w.mask_alt_menu()  # letting go of Alt mustn't open the app's menu bar
-    w.send_inputs([w.key_input(vk, flags=w.KEYEVENTF_KEYUP | ext) for vk, ext in held])
+    for vk, _ in keys:
+        if w.key_is_down(vk):
+            _last_held[vk] = now
+    held = [(vk, ext) for vk, ext in keys if now - _last_held.get(vk, -10.0) < _HELD_FOR_S]
+    inputs = []
+    if any(vk in (0xA4, 0xA5) for vk, _ in held):  # letting go of Alt mustn't open the app's menu bar
+        inputs += [w.key_input(w.VK_UNASSIGNED), w.key_input(w.VK_UNASSIGNED, flags=w.KEYEVENTF_KEYUP)]
+    return inputs + [w.key_input(vk, flags=w.KEYEVENTF_KEYUP | ext) for vk, ext in held]
 
 
 def _wait_modifiers_released(timeout_s: float = 0.5) -> None:

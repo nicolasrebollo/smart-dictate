@@ -48,7 +48,8 @@ language = "en"                 # en | es | fr (also switchable from the tray ic
 input_device = ""               # "" = default mic (`dictate devices` lists them); "computer audio" = what's playing
 keep_mic_open = {keep_mic}{keep_pad}# true: never clips your first word, but the OS shows "mic in use" all the time
 sounds = true
-live = false                    # true: type each sentence as you speak, instead of all at the end
+live = false                    # true: type word by word as you speak, instead of all at the end
+confirm_cancel = true           # hands-free: ask before Esc throws the dictation away
 indicator = true                # the small "Recording" badge at the top of the screen while listening
 
 [server]
@@ -92,7 +93,8 @@ class ClientConfig:
     restore_clipboard: bool = True
     restore_delay_ms: int = 400
     local_device: str = "gpu"  # mode "local": "gpu" (an NVIDIA card) or "cpu" (the processor, any PC)
-    live: bool = False  # type as you speak: each sentence appears once it's final, not all at the end
+    live: bool = False  # type as you speak, word by word, tidied up as you go; not all at the end
+    confirm_cancel: bool = True  # hands-free: ask before Esc (or turning off, quitting...) drops the dictation
     indicator: bool = True  # the "Recording" badge on screen while Dictate listens
 
 
@@ -175,6 +177,9 @@ class StreamingConfig:
     segment_pause_ms: int = 450
     min_segment_s: float = 1.5
     max_segment_s: float = 20.0
+    # typing as you speak:
+    live_every_ms: int = 0  # how often the words so far are transcribed (0: as suits the computer or service)
+    live_soft_after_s: float = 8.0  # after this long, a phrase ends at a shorter pause already
 
 
 @dataclass

@@ -19,8 +19,9 @@ TOKEN = "test-token-123"
 
 
 class FakeSession:
-    def __init__(self, engine, language, source="mic", on_text=None):
+    def __init__(self, engine, language, source="mic", on_text=None, on_live=None):
         self.engine, self.language, self.source, self.bytes = engine, language, source, 0
+        self.on_live = on_live
         self.on_text, self.live = on_text, on_text is not None
         engine.sessions.append(self)
         self.cancelled = False
@@ -29,6 +30,8 @@ class FakeSession:
         self.bytes += len(data)
         if self.on_text is not None and self.bytes == 640:  # live: a sentence is final
             self.on_text("First sentence.")
+        if self.on_live is not None:  # live, word by word
+            self.on_live(0, f"{self.bytes} bytes")
 
     def finish(self, raw: bool = False) -> Result:
         text = "" if self.bytes == 0 else f"heard {self.bytes} bytes in {self.language}{' raw' if raw else ''}"
@@ -44,8 +47,8 @@ class FakeEngine:
     def __init__(self):
         self.sessions = []
 
-    def session(self, language="en", source="mic", on_text=None):
-        return FakeSession(self, language, source, on_text)
+    def session(self, language="en", source="mic", on_text=None, on_live=None):
+        return FakeSession(self, language, source, on_text, on_live)
 
 
 @pytest.fixture(scope="module")
@@ -152,7 +155,21 @@ def test_client_reports_unreachable_server() -> None:
     assert states and states[0][0] is False and "can't reach" in states[0][1]
 
 
-def test_live_typing_sends_sentences_as_they_are_final(server) -> None:
+def test_live_typing_sends_words_as_they_are_spoken(server) -> None:
+    _, url = server
+    with connect(ws_uri(url, TOKEN), open_timeout=3) as ws:
+        ws.send(json.dumps({"type": "start", "language": "en", "live": True, "revise": True, "id": 7}))
+        ws.send(b"\x00\x01" * 320)
+        ws.send(b"\x00\x01" * 320)
+        assert json.loads(ws.recv(timeout=5)) == {"type": "live", "id": 7, "at": 0, "text": "640 bytes"}
+        assert json.loads(ws.recv(timeout=5)) == {"type": "live", "id": 7, "at": 0, "text": "1280 bytes"}
+        ws.send(json.dumps({"type": "stop", "raw": False}))
+        m = json.loads(ws.recv(timeout=5))
+        assert m["type"] == "result" and m["id"] == 7 and m["revise"] is True and "live" not in m
+        assert m["text"] == "heard 1280 bytes in en"  # the whole text
+
+
+def test_live_typing_for_older_apps_sends_whole_sentences(server) -> None:
     engine, url = server
     with connect(ws_uri(url, TOKEN), open_timeout=3) as ws:
         ws.send(json.dumps({"type": "start", "language": "en", "live": True, "source": "computer"}))

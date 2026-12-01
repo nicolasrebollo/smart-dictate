@@ -125,6 +125,78 @@ class MacKeyTap:
         CFRunLoopRun()
 
 
+def type_text(text: str) -> None:
+    """Type `text` at the cursor, one character per key press, whatever the keyboard layout."""
+    import Quartz
+
+    for ch in text:
+        for down in (True, False):
+            ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
+            Quartz.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
+            _post(ev, 0)
+
+
+def press_backspace(count: int) -> None:
+    """With no modifiers, even if you're holding Option (which would delete whole words)."""
+    import Quartz
+
+    for _ in range(count):
+        for down in (True, False):
+            _post(Quartz.CGEventCreateKeyboardEvent(None, 51, down), 0)
+
+
+def _post(event, flags: int) -> None:
+    import Quartz
+
+    Quartz.CGEventSetFlags(event, flags)
+    Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, INJECTED_TAG)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+
+
+def mouse_clicks() -> int:
+    """A number that grows with every mouse click (macOS counts them for us)."""
+    import Quartz
+
+    kinds = (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventRightMouseDown, Quartz.kCGEventOtherMouseDown)
+    state = Quartz.kCGEventSourceStateCombinedSessionState
+    return sum(int(Quartz.CGEventSourceCounterForEventType(state, kind)) for kind in kinds)
+
+
+def front_app() -> int:
+    """The process id of the app in front (0: none)."""
+    from AppKit import NSWorkspace
+
+    app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    return int(app.processIdentifier()) if app is not None else 0
+
+
+def bring_app_to_front(pid: int, timeout_s: float = 1.5) -> bool:
+    """Switch to an app. False if it's gone, or macOS won't let us."""
+    import time
+
+    from AppKit import NSRunningApplication
+
+    if front_app() == pid:
+        return True
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if app is None or app.isTerminated():
+        return False
+    try:  # with the Accessibility permission Dictate has, this works from the background
+        from ApplicationServices import AXUIElementCreateApplication, AXUIElementSetAttributeValue
+
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXFrontmost", True)
+    except Exception:
+        log.debug("couldn't bring the app to the front with Accessibility", exc_info=True)
+    app.activateWithOptions_(2)  # NSApplicationActivateIgnoringOtherApps
+    deadline = time.monotonic() + timeout_s
+    while front_app() != pid:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    time.sleep(0.1)  # the app puts its own cursor back
+    return True
+
+
 def press_cmd_v() -> None:
     """Post Cmd+V (key code 9 = V), tagged so our own tap ignores it. Only Command is set, even if the
     user is still holding Shift or Option."""

@@ -11,6 +11,7 @@ from __future__ import annotations
 import enum
 import logging
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -26,6 +27,8 @@ class Action(enum.Enum):
     CANCEL = "cancel"  # discard (user pressed Esc)
     DISCARD = "discard"  # discard silently (stray tap, or PTT used as a normal modifier)
     HANDS_FREE = "hands_free"  # recording continues hands-free
+    ASK = "ask"  # Esc while hands-free: ask before dropping it (still recording), then answer()
+    RESUME = "resume"  # the answer was to keep talking
 
 
 @dataclass(frozen=True)
@@ -43,10 +46,20 @@ class _S(enum.Enum):
     HANDS_FREE = 4  # recording, key up
     HF_STOPPING = 5  # stop tap is down; stop on its release
     WAIT_RELEASE = 6  # recording ended/cancelled while PTT still held; ignore until release
+    ASKING = 7  # hands-free, still recording, while the person is asked whether to drop it
 
 
 class GestureRecognizer:
-    def __init__(self, *, tap_max_s: float = 0.25, double_tap_window_s: float = 0.4, hands_free: bool = True):
+    def __init__(
+        self,
+        *,
+        tap_max_s: float = 0.25,
+        double_tap_window_s: float = 0.4,
+        hands_free: bool = True,
+        confirm_after_s: float | None = None,
+    ):
+        # a hands-free dictation longer than this isn't dropped without asking (None: never ask)
+        self.confirm_after_s = confirm_after_s
         self.tap_max_s = tap_max_s
         self.double_tap_window_s = double_tap_window_s
         self.hands_free_enabled = hands_free
@@ -58,6 +71,14 @@ class GestureRecognizer:
     @property
     def recording(self) -> bool:
         return self._state in (_S.HOLD, _S.TAP_WAIT, _S.HF_ARMING, _S.HANDS_FREE, _S.HF_STOPPING)
+
+    @property
+    def asking(self) -> bool:
+        return self._state == _S.ASKING
+
+    @property
+    def hands_free(self) -> bool:
+        return self._state in (_S.HF_ARMING, _S.HANDS_FREE, _S.HF_STOPPING, _S.ASKING)
 
     @property
     def deadline(self) -> float | None:
@@ -100,10 +121,26 @@ class GestureRecognizer:
     def cancel_down(self, t: float) -> list[Event]:
         if not self.recording:
             return []
+        if self.hands_free and self.confirm_after_s is not None and t - self._t_down >= self.confirm_after_s:
+            self._state = _S.ASKING
+            return [Event(Action.ASK, reason="cancel key")]
         ptt_held = self._state in (_S.HOLD, _S.HF_ARMING, _S.HF_STOPPING)
         self._state = _S.WAIT_RELEASE if ptt_held else _S.IDLE
         self._deadline = None
         return [Event(Action.CANCEL, reason="cancel key")]
+
+    def answer(self, choice: str) -> list[Event]:
+        """What the person said to Action.ASK: "discard", "insert" (stop, and type it) or "continue"."""
+        if self._state != _S.ASKING:
+            return []
+        if choice == "discard":
+            self._state = _S.IDLE
+            return [Event(Action.CANCEL, reason="confirmed")]
+        if choice == "insert":
+            self._state = _S.IDLE
+            return [Event(Action.STOP)]
+        self._state = _S.HANDS_FREE
+        return [Event(Action.RESUME)]
 
     def raw_mod(self, down: bool) -> None:
         self._raw_mod_down = down
@@ -127,6 +164,17 @@ class GestureRecognizer:
 
     def reset(self) -> None:
         self._state, self._deadline = _S.IDLE, None
+
+
+_MODIFIER = re.compile(r"(ctrl|shift|alt|cmd|option)(_\w+)?$|caps_lock$|fn$|num_lock$")
+
+
+def moves_cursor(name: str, down: set[str]) -> bool:
+    """Could pressing this key type something or move the cursor? (Not a modifier on its own, a volume or
+    play key, or Alt+Tab / Cmd+Tab.)"""
+    if _MODIFIER.match(name) or name.startswith("media_"):
+        return False
+    return not (name == "tab" and any(k.startswith(("alt", "cmd")) for k in down))
 
 
 # -- key names ---------------------------------------------------------------------------
@@ -175,7 +223,9 @@ class HotkeyListener:
         cancel: str = "esc",
         raw_modifier: str = "shift",
         is_injecting: Callable[[], bool] = lambda: False,
+        on_typing: Callable[[], None] = lambda: None,
     ) -> None:
+        self._on_typing = on_typing  # a key was pressed that types something or moves the cursor
         self._rec = recognizer
         self._on_event = on_event
         self._ptt = parse_key(ptt)
@@ -193,6 +243,14 @@ class HotkeyListener:
     def set_paused(self, paused: bool) -> None:
         """Pausing discards a recording in progress (as a DISCARD event)."""
         self._q.put(("pause" if paused else "resume", "", 0.0))
+
+    def ask_first(self) -> None:
+        """Something is about to drop the dictation (turning Dictate off, quitting...): as if Esc was pressed.
+        Sends Action.ASK if there's a hands-free dictation to ask about."""
+        self._q.put(("cancel", "", time.perf_counter()))
+
+    def answer(self, choice: str) -> None:
+        self._q.put(("answer", choice, 0.0))
 
     def set_ptt(self, name: str) -> None:
         self._q.put(("ptt", name, 0.0))
@@ -261,6 +319,12 @@ class HotkeyListener:
                 if kind in ("pause", "resume", "ptt"):
                     self._control(kind, name)
                     continue
+                if kind == "answer":
+                    self._emit(self._rec.answer(name))
+                    continue
+                if kind == "cancel":
+                    self._emit(self._rec.cancel_down(t) if self._rec.hands_free else [])
+                    continue
                 self._emit(self._handle(kind, name, t))
                 self._emit(self._rec.tick(time.perf_counter()))
             except Exception:
@@ -274,7 +338,7 @@ class HotkeyListener:
             self.paused = True
         else:
             self.paused = False
-        if self._rec.recording:
+        if self._rec.recording or self._rec.asking:
             self._emit([Event(Action.DISCARD, reason=kind)])
         self._rec.reset()
 
@@ -282,6 +346,8 @@ class HotkeyListener:
         if kind == "down":
             repeat = name in self._down
             self._down.add(name)
+            if name not in self._ptt | self._cancel | self._raw and moves_cursor(name, self._down):
+                self._on_typing()
             if repeat or self.paused:
                 return []
             if name in self._raw:

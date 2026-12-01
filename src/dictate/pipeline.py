@@ -68,7 +68,7 @@ class Pipeline:
 
         res = self.clean_text(asr_text, raw=raw, timings=t)
         res.audio_s, res.speech_s, res.chunks = audio_s, trimmed.speech_ms / 1000, len(chunks)
-        return self._layout(res, raw)
+        return self.layout(res, raw)
 
     def clean_text(self, asr_text: str, *, raw: bool = False, timings: Timings | None = None) -> PipelineResult:
         """Transcript -> final text: commands/fillers -> LLM cleanup (unless raw) -> known terms."""
@@ -100,6 +100,13 @@ class Pipeline:
         with t.stage("post"):
             res.text = pre.wrap(post_format(pre.text, opts, final_period=not pre.trail))
         return res
+
+    def rough(self, text: str) -> str:
+        """Spoken commands and fillers handled by rules only, for text that isn't finished yet (no final
+        period is added)."""
+        opts = FormatOptions.from_config(self.cfg)
+        pre = pre_format(text, opts)
+        return pre.wrap(post_format(pre.text, opts, final_period=False))
 
     @property
     def llm_active(self) -> bool:
@@ -158,7 +165,7 @@ class Pipeline:
         if incremental is None or raw or not self.llm_active:
             if incremental is not None:
                 incremental.abandon()
-            return self._layout(self.clean_text(asr_text, raw=raw, timings=t), raw)
+            return self.layout(self.clean_text(asr_text, raw=raw, timings=t), raw)
         with t.stage("llm_wait"):
             locked, tail = incremental.finalize(segment_texts[-1] if segment_texts else "")
         tail_res = self.clean_text(tail, timings=t) if tail.strip() else None
@@ -170,9 +177,9 @@ class Pipeline:
         res.scratch_previous = bool(parts) and parts[0].scratch_previous
         res.chunks = len(parts)
         res.locked_chunks = len(locked)
-        return self._layout(res, raw)
+        return self.layout(res, raw)
 
-    def _layout(self, res: PipelineResult, raw: bool) -> PipelineResult:
+    def layout(self, res: PipelineResult, raw: bool) -> PipelineResult:
         """Greeting / sign-off on their own lines, on the whole message (not per streamed chunk).
         Skipped in raw mode and when the speaker dictated their own line breaks."""
         if raw or not self.cfg.formatter.layout or not res.text.strip():

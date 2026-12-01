@@ -3,15 +3,20 @@
 Protocol (WebSocket at /ws?token=...):
   client -> {"type": "start", "language": "en"}        begin a dictation
               (+ "source": "computer" when it's the computer's own audio: no spoken commands)
-              (+ "live": true to type as you speak: "partial" messages while speaking)
+              (+ "live": true, "revise": true to type as you speak: "live" messages while speaking)
+              (+ "id": a number of the client's choice, repeated in the answers to this dictation)
   client -> binary frames                                16 kHz mono PCM16 little-endian, while speaking
   client -> {"type": "stop", "raw": false}               done: returns the result
   client -> {"type": "cancel"}                           discard
-  server -> {"type": "partial", "text": " Next sentence."}   live: type this now (it's final)
+  server -> {"type": "live", "id": 7, "at": 120, "text": " and then"}   the text so far, word by word:
+              everything from character 120 on is now this (it can change words sent before)
   server -> {"type": "result", "text": "...", "heard": "...", "mode": "cleaned", "ms": 182}
-              (live: "text" is only what's left to type, and "live": true says so; an older server
-              has neither, and its "text" is the whole dictation)
+              ("text" is the whole dictation; with "revise" that's repeated here)
   server -> {"type": "error", "message": "..."}
+
+Apps from before 0.7 send "live" without "revise". They can't change what they've typed, so they get
+{"type": "partial", "text": " Next sentence."} once a sentence is final, and a result with "live": true
+whose "text" is only what's left to type. (Servers from before 0.7 answer newer apps the same way.)
 
 HTTP GET / serves the phone web app. The token comes from the URL you open once (/?t=...); only
 when it's the right one does the page name a manifest whose start_url carries it, so that
@@ -141,6 +146,8 @@ class DictateServer:
 
     async def handle(self, ws: ServerConnection) -> None:
         session = None
+        extra: dict[str, Any] = {}  # how the current dictation is typed live
+        reply_id: dict[str, int] = {}
         peer = ws.remote_address
         log.debug("client connected: %s", peer)
         try:
@@ -157,31 +164,42 @@ class DictateServer:
                 if kind == "start":
                     if session is not None:
                         session.cancel()
-                    on_text = None
-                    if m.get("live"):
-                        loop = asyncio.get_running_loop()
+                    extra = {}
+                    reply_id = {"id": m["id"]} if isinstance(m.get("id"), int) else {}
+                    loop = asyncio.get_running_loop()
+                    if m.get("live") and m.get("revise"):
+
+                        def on_live(
+                            at: int, text: str, ws: Any = ws, loop: Any = loop, reply_id: dict = reply_id
+                        ) -> None:  # speech recognition and cleanup threads
+                            msg = json.dumps({"type": "live", **reply_id, "at": at, "text": text})
+                            asyncio.run_coroutine_threadsafe(ws.send(msg), loop)
+
+                        extra["on_live"] = on_live
+                    elif m.get("live"):
 
                         def on_text(text: str, ws: Any = ws, loop: Any = loop) -> None:  # cleanup thread
                             msg = json.dumps({"type": "partial", "text": text})
                             asyncio.run_coroutine_threadsafe(ws.send(msg), loop)
 
+                        extra["on_text"] = on_text
                     session = self.engine.session(
-                        str(m.get("language", "en")), str(m.get("source", "mic")), on_text=on_text
+                        str(m.get("language", "en")), str(m.get("source", "mic")), **extra
                     )
                 elif kind == "stop" and session is not None:
                     s, session = session, None
-                    live = bool(getattr(s, "live", False))
+                    tags = {**reply_id, **({"revise": True} if "on_live" in extra else {})}
+                    if "on_text" in extra:
+                        tags["live"] = True
                     t0 = time.perf_counter()
                     try:
                         r = await asyncio.to_thread(s.finish, bool(m.get("raw", False)))
                         ms = round((time.perf_counter() - t0) * 1000)
                         reply = {"type": "result", "text": r.text, "heard": r.heard, "mode": r.mode, "ms": ms}
-                        if live:
-                            reply["live"] = True
                     except Exception as e:  # never let one dictation take the server down
                         log.exception("dictation failed")
                         reply = {"type": "error", "message": f"server error: {e}"}
-                    await ws.send(json.dumps(reply))
+                    await ws.send(json.dumps({**reply, **tags}))
                 elif kind == "cancel" and session is not None:
                     session.cancel()
                     session = None

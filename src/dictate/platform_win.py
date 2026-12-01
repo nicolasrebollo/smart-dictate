@@ -196,6 +196,25 @@ def send_inputs(inputs: list[INPUT]) -> int:
     return int(sent)
 
 
+VK_BACK = 0x08
+_MOUSE_BUTTONS = (0x01, 0x02, 0x04)
+_buttons_down: dict[int, bool] = {}
+_clicks = 0
+
+
+def mouse_clicks() -> int:
+    """A number that grows with every mouse click. Asked often while typing as you speak, instead of a
+    mouse hook, which would slow down every mouse movement."""
+    global _clicks
+    for vk in _MOUSE_BUTTONS:
+        state = user32.GetAsyncKeyState(vk)
+        down, was_down = bool(state & 0x8000), _buttons_down.get(vk, False)
+        if not was_down and (down or state & 1):  # (& 1: pressed and let go since we last asked)
+            _clicks += 1
+        _buttons_down[vk] = down
+    return _clicks
+
+
 def key_is_down(vk: int) -> bool:
     return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
@@ -240,6 +259,41 @@ def _token_elevated(process: HANDLE) -> bool | None:
 
 def self_is_elevated() -> bool:
     return bool(_token_elevated(kernel32.GetCurrentProcess()))
+
+
+user32.IsWindow.argtypes = [HWND]
+user32.IsWindow.restype = BOOL
+user32.IsIconic.argtypes = [HWND]
+user32.IsIconic.restype = BOOL
+user32.ShowWindow.argtypes = [HWND, ctypes.c_int]
+user32.SetForegroundWindow.argtypes = [HWND]
+user32.SetForegroundWindow.restype = BOOL
+
+
+def foreground_window() -> int:
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def bring_to_front(hwnd: int, timeout_s: float = 1.0) -> bool:
+    """Switch to a window. False if it's gone, or Windows won't let us."""
+    import time
+
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+    if foreground_window() == hwnd:
+        return True
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    # Windows only lets the program that got the last key press switch windows: send a key nothing reacts to
+    send_inputs([key_input(VK_UNASSIGNED), key_input(VK_UNASSIGNED, flags=KEYEVENTF_KEYUP)])
+    user32.SetForegroundWindow(hwnd)
+    deadline = time.perf_counter() + timeout_s
+    while foreground_window() != hwnd:
+        if time.perf_counter() > deadline:
+            return False
+        time.sleep(0.01)
+    time.sleep(0.05)  # the window puts its own cursor back
+    return True
 
 
 class ForegroundInfo:
