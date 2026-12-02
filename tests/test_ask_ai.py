@@ -443,8 +443,8 @@ def test_the_window_has_an_ask_ai_panel(tmp_path, monkeypatch) -> None:
 
     try:
         window = NotesWindow(NoteStore(tmp_path / "n.db"))
-    except tk.TclError:
-        pytest.skip("no display")
+    except tk.TclError as e:
+        pytest.skip(f"no display ({e})")
     try:
         monkeypatch.setattr(ai_panel, "all_services", lambda: [Ready()])
         window.store.add_note(None, "Plans", "The meeting is on Friday.")
@@ -465,7 +465,24 @@ def test_the_window_has_an_ask_ai_panel(tmp_path, monkeypatch) -> None:
         assert panel.last == ("Quiz", "Answer\nFriday")
         panel.save_as_note()
         assert any(n.title == "Quiz: Plans" and n.body == "Answer\nFriday" for n in window.store.search())
+        for _ in range(3):  # closing with ✕, as a click would, and opening again
+            close = next(b for b in panel.frame.winfo_children()[0].winfo_children() if b.cget("text") == "✕")
+            close.invoke()
+            window.root.update()
+            assert not panel.frame.winfo_ismapped() and not window.ai_open
+            assert window.root.winfo_width() == 1000  # the window is back to its size
+            note_right = window.right.winfo_rootx() + window.right.winfo_width()
+            assert note_right >= window.root.winfo_rootx() + 1000 - 2  # and the note has its room back
+            window.toggle_ai()
+            window.root.update()
+            assert panel.frame.winfo_ismapped() and panel.frame.winfo_width() >= 300
         window.toggle_ai()
-        assert str(panel.frame) not in window.panes.panes()
+        width = min(1500, window.root.winfo_screenwidth() - 60)  # a wide window: room enough as it is
+        window.root.geometry(f"{width}x700+10+10")
+        window.root.update()
+        for opened in (True, False):
+            window.toggle_ai()
+            window.root.update()
+            assert window.root.winfo_width() == width and bool(panel.frame.winfo_ismapped()) is opened
     finally:
         window.close()

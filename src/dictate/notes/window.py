@@ -145,6 +145,8 @@ class NotesWindow:
         self._drag: dict[str, Any] | None = None
         self._rename_entry: tk.Entry | None = None
         self.ai: Any = None  # the Ask AI panel, once opened
+        self.ai_open = False
+        self._ai_grew: tuple[int, int] | None = None  # (by how much, to what width)
         self._fonts()
         self._style()
         self._build()
@@ -537,30 +539,54 @@ class NotesWindow:
                 log.exception("couldn't open Ask AI")
                 messagebox.showerror("Ask AI", f"Ask AI couldn't open ({e}).", parent=self.root)
                 return
-        if str(self.ai.frame) in self.panes.panes():
-            self.panes.forget(self.ai.frame)
-            self.ai.save_settings(open=False)
-            return
-        self.root.update_idletasks()
-        width, screen = self.root.winfo_width(), self.root.winfo_screenwidth()
-        if width < 1400 and self.root.state() != "zoomed":  # make room rather than squeeze the note
-            grow = min(420, screen - 40 - width - max(0, self.root.winfo_x()))
-            if grow > 0:
+        if self.ai_open:
+            self._close_ai()
+        else:
+            self._open_ai()
+
+    AI_WIDTH = 420
+    NOTE_MIN = 360  # the note keeps at least this much room
+
+    def _open_ai(self) -> None:
+        """The panel takes its room from the note. Only if the note would get too narrow does the window
+        grow (and it shrinks back when the panel closes)."""
+        assert self.ai is not None
+        root, panes, panel = self.root, self.panes, self.AI_WIDTH
+        root.update_idletasks()
+        width, height = root.winfo_width(), root.winfo_height()
+        note_left = panes.sash_coord(1)[0]
+        short = note_left + self.NOTE_MIN + panel - width
+        self._ai_grew = None
+        if short > 0 and root.state() == "normal":
+            room = root.winfo_screenwidth() - max(0, root.winfo_x()) - width - 16
+            grow = max(0, min(short, room))
+            if grow:
                 width += grow
-                self.root.geometry(f"{width}x{self.root.winfo_height()}")
-                self.root.update()
-        # A new pane goes past the window's edge: the note (and if need be the list) give it the room.
-        panel = 420
-        note_left = self.panes.sash_coord(1)[0]
-        if width - note_left - panel < 320:
-            self.panes.paneconfigure(self.middle, width=max(280, width - self.panes.sash_coord(0)[0] - panel - 330))
-            self.root.update_idletasks()
-            note_left = self.panes.sash_coord(1)[0]
-        self.panes.paneconfigure(self.right, width=max(320, width - note_left - panel - 8))
-        self.panes.add(self.ai.frame, minsize=300, width=panel)
+                root.geometry(f"{width}x{height}")
+                self._ai_grew = (grow, width)
+        note = max(200, width - note_left - panel - 2 * int(panes.cget("sashwidth")))
+        panes.paneconfigure(self.right, width=note)
+        panes.add(self.ai.frame, minsize=300, width=panel)
+        self.ai_open = True
         self.ai.save_settings(open=True)
         self.ai.refresh()
         self.ai.question.focus_set()
+
+    def _close_ai(self) -> None:
+        assert self.ai is not None
+        root = self.root
+        self.panes.forget(self.ai.frame)
+        self.ai_open = False
+        self.ai.save_settings(open=False)
+        root.update_idletasks()
+        width = root.winfo_width()
+        grew, self._ai_grew = self._ai_grew, None
+        if grew is not None and grew[1] == width and root.state() == "normal":  # (not resized since)
+            width -= grew[0]
+            root.geometry(f"{width}x{root.winfo_height()}")
+        self.panes.paneconfigure(self.right, width=max(200, width - self.panes.sash_coord(1)[0]))  # the room back
+        if self.note_id is not None:
+            self.body.focus_set()
 
     def _ai_follows(self) -> None:
         """The open note or folder changed."""
