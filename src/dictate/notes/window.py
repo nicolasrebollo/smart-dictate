@@ -3,6 +3,8 @@ right. It saves as you type. Opened from the tray / menu-bar menu (Notes…), in
 macOS only lets one thread draw windows, and in the app that thread belongs to the menu-bar icon.
 
 Only one Notes window runs at a time; opening it again brings the open one to the front.
+
+Ask AI (the button under the folders, or Ctrl/⌘+J) opens a panel on the right: see ai_panel.py.
 """
 
 from __future__ import annotations
@@ -142,6 +144,7 @@ class NotesWindow:
         self._sort = "date"  # "date" (newest first, by the chosen date) or "title"
         self._drag: dict[str, Any] | None = None
         self._rename_entry: tk.Entry | None = None
+        self.ai: Any = None  # the Ask AI panel, once opened
         self._fonts()
         self._style()
         self._build()
@@ -156,6 +159,11 @@ class NotesWindow:
         self.root.after(400, self._watch_show_requests)
         self._recording_shown: str | None = None
         self.root.after(300, self._watch_recording)
+        with contextlib.suppress(Exception):  # Ask AI was open last time
+            from dictate.notes.ai_panel import settings_path
+
+            if json.loads(settings_path().read_text(encoding="utf-8")).get("open"):
+                self.root.after(200, self.toggle_ai)
 
     # -- look ---------------------------------------------------------------------------------------
     def _fonts(self) -> None:
@@ -317,6 +325,7 @@ class NotesWindow:
         ttk.Button(side, text="+  New folder", style="Side.TButton", command=self.new_folder).pack(
             anchor="w", pady=(8, 0)
         )
+        ttk.Button(side, text="✦  Ask AI", style="Side.TButton", command=self.toggle_ai).pack(anchor="w")
         self.folders.bind("<<TreeviewSelect>>", lambda _e: self._folder_selected())
         self.folders.bind("<Double-1>", self._folder_double_click)
         for seq in ("<Button-2>", "<Control-Button-1>") if MAC else ("<Button-3>",):
@@ -400,6 +409,7 @@ class NotesWindow:
         self.count = ttk.Label(foot, style="Muted.TLabel")
         self.count.pack(side="right")
         panes.add(middle, minsize=280, width=380)
+        self.middle = middle
 
         # the note
         right = ttk.Frame(panes, padding=(26, 14, 18, 12))
@@ -508,12 +518,54 @@ class NotesWindow:
         r.bind_all(f"<{MOD}-f>", lambda _e: (self.search.focus_set(), self.search.select_range(0, "end")))
         r.bind_all(f"<{MOD}-w>", lambda _e: self.close())
         r.bind_all(f"<{MOD}-s>", lambda _e: self.save_now())
+        r.bind_all(f"<{MOD}-j>", lambda _e: self.toggle_ai())
         if not MAC:  # Tk's old Windows defaults: Ctrl+A goes to the start of the line
             r.bind_class("Text", "<Control-a>", lambda e: (e.widget.tag_add("sel", "1.0", "end-1c"), "break")[1])
             r.bind_class(
                 "Entry", "<Control-a>", lambda e: (e.widget.select_range(0, "end"), e.widget.icursor("end"), "break")[2]
             )
             r.bind_class("Text", "<Control-y>", lambda e: (e.widget.event_generate("<<Redo>>"), "break")[1])
+
+    # -- Ask AI -------------------------------------------------------------------------------------------
+    def toggle_ai(self) -> None:
+        from dictate.notes.ai_panel import AskPanel
+
+        if self.ai is None:
+            try:
+                self.ai = AskPanel(self, self.panes)
+            except Exception as e:
+                log.exception("couldn't open Ask AI")
+                messagebox.showerror("Ask AI", f"Ask AI couldn't open ({e}).", parent=self.root)
+                return
+        if str(self.ai.frame) in self.panes.panes():
+            self.panes.forget(self.ai.frame)
+            self.ai.save_settings(open=False)
+            return
+        self.root.update_idletasks()
+        width, screen = self.root.winfo_width(), self.root.winfo_screenwidth()
+        if width < 1400 and self.root.state() != "zoomed":  # make room rather than squeeze the note
+            grow = min(420, screen - 40 - width - max(0, self.root.winfo_x()))
+            if grow > 0:
+                width += grow
+                self.root.geometry(f"{width}x{self.root.winfo_height()}")
+                self.root.update()
+        # A new pane goes past the window's edge: the note (and if need be the list) give it the room.
+        panel = 420
+        note_left = self.panes.sash_coord(1)[0]
+        if width - note_left - panel < 320:
+            self.panes.paneconfigure(self.middle, width=max(280, width - self.panes.sash_coord(0)[0] - panel - 330))
+            self.root.update_idletasks()
+            note_left = self.panes.sash_coord(1)[0]
+        self.panes.paneconfigure(self.right, width=max(320, width - note_left - panel - 8))
+        self.panes.add(self.ai.frame, minsize=300, width=panel)
+        self.ai.save_settings(open=True)
+        self.ai.refresh()
+        self.ai.question.focus_set()
+
+    def _ai_follows(self) -> None:
+        """The open note or folder changed."""
+        if self.ai is not None:
+            self.ai.refresh()
 
     # -- window position ----------------------------------------------------------------------------------
     def _geometry_file(self):
@@ -605,6 +657,7 @@ class NotesWindow:
             self.save_now()
             self.view = view
             self.reload_notes(select_first=True)
+            self._ai_follows()
 
     def _folder_double_click(self, e: tk.Event) -> str | None:
         item = self.folders.identify_row(e.y)
@@ -887,11 +940,13 @@ class NotesWindow:
         finally:
             self._loading = False
         if note is None:
+            self._ai_follows()
             self.editor.pack_forget()
             self.blank.place(relx=0.5, rely=0.4, anchor="center")
             return
         self.blank.place_forget()
         self.editor.pack(fill="both", expand=True)
+        self._ai_follows()
         trash = note.deleted is not None
         for w in (self.title, self.body):
             w.configure(state="disabled" if trash else "normal")
@@ -1096,6 +1151,8 @@ class NotesWindow:
             _mac_activate()
 
     def close(self) -> None:
+        if self.ai is not None:
+            self.ai.stop()
         with contextlib.suppress(Exception):
             self.save_now()
         self._save_geometry()
@@ -1174,6 +1231,11 @@ def main() -> int:
     with contextlib.suppress(OSError):
         _show_request().unlink(missing_ok=True)
     _log_to_file()
+    from dictate import offline
+
+    # Like the rest of Dictate: no connections but the ones it means to make (Ask AI allows its service's
+    # addresses only while it uses them).
+    offline.install_network_guard()
     if sys.platform == "win32":
         with contextlib.suppress(Exception):  # sharp text on high-DPI screens
             import ctypes

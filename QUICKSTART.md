@@ -82,8 +82,8 @@ Click **Download**. A window shows the progress (5 to 15 minutes, depending on y
 above, if it stops, open Dictate again and choose the same thing: it picks up where it stopped.
 
 **Then:** Dictate says it's ready. Hold **Right Ctrl**, speak, and let go. Your text appears a moment
-after you let go; with **Type as I speak** on (in the menu), it appears sentence by sentence while you
-keep talking, so you hardly wait at all.
+after you let go; with **Type as I speak** on (in the menu), it appears word by word while you keep
+talking, so you hardly wait at all.
 
 ## 3. The phone (only with a PC that shares Dictate)
 
@@ -99,7 +99,7 @@ keep talking, so you hardly wait at all.
 |---|---|
 | Hold the hotkey, speak, let go | type the cleaned-up text where your cursor is |
 | Double-tap the hotkey … tap it again | talk hands-free |
-| Esc while talking | cancel |
+| Esc while talking | cancel (hands-free, Dictate first asks whether to throw the dictation away) |
 | Hold Shift while letting go | skip the AI cleanup once |
 | Say "new line" / "new paragraph" | line break / blank line |
 | Say "comma", "period", "question mark", "open quote" … "close quote" | that punctuation |
@@ -124,7 +124,7 @@ Everything is in Dictate's **microphone icon**:
 | **Language** | English, Español, Français |
 | **Hotkey** | the key you hold. Windows: Right Ctrl or Right Alt (useful if your keyboard has no Right Ctrl). Mac: Right Option, Right Command or Fn (for Fn, also set System Settings › Keyboard › "Press 🌐 key to" to **Do Nothing**). |
 | **Microphone** | which microphone to use. "Same as the system" follows your computer's sound settings. **Computer audio (what's playing)** transcribes what's coming out of your speakers instead, like a video or a call (see below). |
-| **Type as I speak** | ticked: each sentence appears as you talk (a moment after you finish it), instead of everything at once when you let go of the key |
+| **Type as I speak** | ticked: your words appear as you talk, and are tidied up as you go; unticked: everything at once when you let go of the key |
 | **Sounds** | the small beeps when it starts and stops listening |
 | **Start when I log in** | ticked: Dictate starts by itself when you log in (it's on after setup) |
 | **Change how Dictate works…** | pick a different option from step 2, paste a new link, or enter a new API key. Dictate restarts with the new setup. |
@@ -148,12 +148,34 @@ While Dictate listens, a small **● Recording** badge appears at the top of you
 the title in the Notes window). After you let go it says **● Transcribing…** until your text arrives,
 then disappears. You can keep typing and clicking: the badge never gets in the way.
 
+### Typing as you speak
+
+With **Type as I speak** ticked, your words appear about a second after you say them. Every so often
+the AI tidies up the last few sentences on screen (punctuation, filler words, numbers), and once more
+when you stop. A few things to know:
+
+- The words go into the window you started in. If you switch to another window (to press play on a
+  video, say), Dictate waits, and the badge says so; it catches up when you come back. When you
+  stop, it goes back to that window to finish.
+- If you click or type in that window while it's typing, what's already there stays as it is, and
+  the next words go where your cursor is now. Dictate only ever changes text it typed itself.
+- Apps that change what you type (Word's AutoCorrect, code completion in an editor) can get in the
+  way. Turn **Type as I speak** off for those: the text then arrives all at once.
+
+### Stopping a hands-free dictation
+
+Pressing Esc in the middle of a hands-free dictation doesn't throw it away right away: Dictate asks
+first. **Throw it away** (it also removes the words typed so far), **Stop and keep it** (as if you'd
+tapped the hotkey), or **Keep dictating**. It keeps listening while it asks, so nothing is missed.
+Turning Dictate off, quitting, updating or changing the hotkey in the middle of one asks the same.
+
 ### Transcribing a video or a call
 
 Choose **Microphone › Computer audio (what's playing)** in the menu. Now the hotkey listens to your
 computer instead of to you: click where the text should go (a note, a document), then hold the hotkey
 while the video or call plays, or double-tap it to go hands-free and tap once more to stop. The text
-appears when you stop. On a call it hears the other people, not you. Words like "comma" or "new
+appears when you stop (or as it plays, with **Type as I speak**). On a call it hears the other
+people, not you. Words like "comma" or "new
 paragraph" in the video stay words. Choose your microphone again under **Microphone** to go back to
 dictating.
 
@@ -180,9 +202,34 @@ it like anywhere else: click into a note, hold the hotkey and speak.
 - **Deleted by mistake?** Deleted notes wait in **Recently deleted** for 30 days. Open it, pick
   the note and choose **Restore**.
 
+### Ask AI about your notes
+
+Click **✦ Ask AI** under the folders (or press Ctrl+J; ⌘J on a Mac). A panel opens on the right:
+pick the AI at the top, what it's about (**This note**, **This folder** or **All notes**), then a
+button (**Summary**, **Study guide**, **Quiz**, **Flashcards**, **To-dos**) or type a question and
+press Enter. You can ask follow-up questions. Under an answer: **Save as note** (a new note in the
+same folder), **Add to note** (at the end of the open note) or **Copy**.
+
+Connecting, the first time:
+
+- **ChatGPT** uses your own ChatGPT plan (Go, Plus, Pro or Business). Click **Continue with ChatGPT**,
+  sign in on ChatGPT's page in your browser and allow Dictate. No API key. You can see and limit
+  what Dictate uses at chatgpt.com › Settings › Usage.
+- **Claude** uses your own Claude plan (Pro or Max) through Claude Code, Anthropic's free command-line
+  app (Anthropic doesn't let other apps sign in to Claude themselves). Install it once: the panel
+  shows the command to paste in a terminal. Then click **Sign in to Claude**: it opens Claude's page
+  in your browser.
+- **Gemini** and **Grok** need an API key (paid per use; Google and xAI don't let other apps use
+  their plans). If you set one up for online dictation, it's already there.
+- **Open in browser** works with all four, with no connecting: it copies your question and the
+  notes, and opens that AI's own website, where you paste them.
+
+Your notes only go to the AI you picked, and only when you ask. The AI can only answer: it can't
+open files or do anything on your computer.
+
 Your notes stay on this computer, in one file: `%LOCALAPPDATA%\dictate\notes\notes.db` on
-Windows, `~/Library/Application Support/dictate/notes/notes.db` on a Mac. No account, nothing
-online. To back them up, copy that file (with Notes closed). Uninstalling Dictate keeps it.
+Windows, `~/Library/Application Support/dictate/notes/notes.db` on a Mac. No account, and nothing
+goes online unless you use Ask AI. To back them up, copy that file (with Notes closed). Uninstalling Dictate keeps it.
 
 ## 7. Updating and uninstalling
 

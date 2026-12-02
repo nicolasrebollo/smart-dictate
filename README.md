@@ -106,7 +106,7 @@ Screen before, delete that icon first: it can't pick up a new link.)
 |---|---|
 | Hold **Right Ctrl** (Windows) / **Right Option** (Mac), speak, release | type the cleaned text where your cursor is |
 | Double-tap the hotkey … tap again | talk hands-free |
-| **Esc** while talking | cancel |
+| **Esc** while talking | cancel (hands-free, it asks first: see below) |
 | Hold **Shift** while releasing | skip the AI cleanup once |
 | Say "new line" / "next line", "new paragraph" / "next paragraph" | line break / blank line |
 | Say "comma", "period", "question mark", "exclamation point", "colon", "semicolon", "dot dot dot" | that punctuation |
@@ -124,7 +124,7 @@ turned off, grey with a red line = can't reach the speech recognition). Its menu
 | **Language** | English, Spanish, French |
 | **Hotkey** | Right Ctrl / Right Alt on Windows; Right Option / Right Command / Fn on Mac |
 | **Microphone** | which mic, the system's default, or **Computer audio (what's playing)**: transcribe a video, a call or a podcast instead of your voice (see below) |
-| **Type as I speak** | on: each sentence is typed as soon as it's final, while you keep talking; off: everything at once when you let go (see below) |
+| **Type as I speak** | on: words are typed as you say them and tidied up as you go; off: everything at once when you let go (see below) |
 | **Sounds** | start / stop beeps |
 | **Start when I log in** | autostart on or off (Windows: Task Manager › Startup apps; Mac: Login Items) |
 | **Change how Dictate works…** | switch between your GPU, a PC's link and an online service, or enter a new key or link |
@@ -139,12 +139,32 @@ answers or acts on what you dictate, and if its output looks wrong the plain tra
 
 ### Type as I speak, and the Recording badge
 
-With **Type as I speak** ticked in the menu, sentences appear while you're still talking instead of all
-at once when you let go. A sentence is typed once you've moved on to the next one, because that next
-phrase can still change it ("Let's meet Tuesday. No wait, Wednesday." only types "Wednesday"). The last
-sentence comes when you let go of the key. It works with every way of running Dictate, with your
-microphone or with computer audio, held or hands-free. Two things change: text that's already typed
-stays if you press Esc, and the greeting / sign-off of a message isn't moved onto its own line.
+With **Type as I speak** ticked in the menu, words appear about a second after you say them, instead of
+all at once when you let go. The phrase being spoken is transcribed a few times a second; about a
+message's worth of finished sentences at a time goes through the AI cleanup in the background, and the
+text on screen is corrected in place; when you stop, the last stretch is cleaned once more as one piece
+("Let's meet Tuesday. No wait, Wednesday." still ends up as "Wednesday"). Continuous speech, such as a
+video or a call with no pauses, is cleaned in pieces anyway, and a phrase that has to end mid-word
+overlaps the next so no word is split. It works with every way of running Dictate, with your microphone
+or computer audio, held or hands-free (both the app and the PC need 0.7 for word by word; with an older
+PC it types sentence by sentence, as before).
+
+Dictate remembers exactly what it typed, and Backspace only ever reaches that:
+
+- It types into the window you started in. While another window is in front (to press play, say) it
+  waits, and the badge says so; when you stop, it switches back to that window to finish. If that window
+  is gone, the rest is put on the clipboard.
+- If you click or type in that window, the text already there is left alone, and the next words go
+  where your cursor is.
+- Line breaks are pasted, never typed (Enter would send a chat message, Shift+Enter runs code in some
+  editors). Apps that rewrite what's typed (Word's AutoCorrect, code completion) can still trip it up:
+  turn it off for those.
+
+During a **hands-free** dictation that has run for more than two seconds, Esc asks first: **Throw it
+away** (and remove what was typed), **Stop and keep it**, or **Keep dictating**. Dictate keeps listening
+while it asks. Turning Dictate off, quitting, updating, changing the hotkey or changing how Dictate works
+ask the same. `confirm_cancel = false` in `[client]` turns the question off. (Esc while you hold the key
+cancels at once, as before.)
 
 While Dictate listens, a small **● Recording** badge shows at the top of the screen (red, pulsing),
 then **● Transcribing…** (amber) until the text arrives. It never takes the focus and clicks go
@@ -155,7 +175,8 @@ through it. The Notes window shows the same dot next to its title. To hide the b
 
 Under **Microphone**, choose **Computer audio (what's playing)**. The hotkey then records what comes out
 of the speakers or headphones instead of your microphone: a YouTube video, the other people on a call,
-a podcast. Hold the key while it plays (or double-tap for hands-free, and tap again to stop), and the
+a podcast. It listens to the sound the computer plays, so the meeting app and the other people on the
+call aren't told anything (on a Mac, macOS shows its own screen-recording icon in the menu bar). Hold the key while it plays (or double-tap for hands-free, and tap again to stop), and the
 text appears at your cursor like a dictation. Click into a note first to collect it there.
 
 - Spoken commands are off for it: someone in a video saying "new paragraph" or "comma" stays words.
@@ -177,6 +198,22 @@ search finds every word in any order, ignoring case and accents, in the title an
 of them, and narrows by when a note was created or last edited (Today, Last 7 days, or a typed
 `2026-11-20`, `2026-11`, `2026-11-01 to 2026-11-15`). Drag a note onto a folder to move it. Deleted
 notes wait 30 days in **Recently deleted**.
+
+**✦ Ask AI** (or Ctrl/⌘+J) opens a panel that asks an AI about this note, this folder or all notes:
+summaries, study guides, quizzes, flashcards, to-dos, or any question, with follow-ups; an answer can be
+saved as a new note. Each service is connected in the best way it officially allows:
+
+| Service | How | Why |
+|---|---|---|
+| ChatGPT | your ChatGPT plan: sign in on ChatGPT's page in the browser, no API key | OpenAI's "Sign in with ChatGPT" for open-source apps |
+| Claude | your Claude plan, through Claude Code (`claude -p`), which signs in in the browser | Anthropic doesn't let other apps offer Claude sign-in themselves |
+| Gemini, Grok | an API key (the one from online mode, if set) | Google and xAI don't let other apps use their plans |
+
+**Open in browser** works with any of them, without connecting: it copies the request and the notes and
+opens the service's website. The AI never gets tools: Claude Code runs with `--tools ""`, no extensions
+(MCP, skills, hooks, plugins) and no saved chat, in an empty folder. A note holding text that reads like
+instructions (a transcribed video, say) can only spoil an answer. The ChatGPT sign-in is kept in the system
+keychain, and the Notes window can only connect to the service you use, while you use it.
 
 The notes are one SQLite file on the computer, never online: `%LOCALAPPDATA%\dictate\notes\notes.db`
 (Windows), `~/Library/Application Support/dictate/notes/notes.db` (Mac). Uninstalling keeps it. The
@@ -242,7 +279,8 @@ half a second to two seconds, depending on the service and the model.
   (`api.github.com`) for the latest version and, if you say so, downloads it from there. It sends
   nothing about you. Dictate never checks by itself, and GitHub is blocked again as soon as it's done.
 - Nothing is saved: no audio, no history. Your previous clipboard is restored after each paste.
-  (Notes you write in **Notes…** are kept, in a file on your computer only.)
+  (Notes you write in **Notes…** are kept, in a file on your computer only. **Ask AI** sends the notes you
+  pick to the service you chose, only when you ask.)
 
 ## Troubleshooting
 
