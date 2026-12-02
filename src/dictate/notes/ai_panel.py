@@ -1,5 +1,13 @@
 """The "Ask AI" side panel of the Notes window: ask about your notes, have them summarized, get a quiz or
-flashcards, and keep the answer as a new note. Which services it can use, and how, is in services.py.
+flashcards, and keep an answer as a new note. Which services it can use, and how, is in services.py.
+
+  header        Ask AI · which AI · ✕
+  account       one quiet line when connected; a card with one main button when not
+  about         this note / this folder / all notes
+  conversation  your questions as tinted blocks, the answers as text, with what to do with the last one;
+                typing there goes to the question box
+  shortcuts     Summary, Study guide, Quiz…
+  question box  with its own Ask button: Enter sends, Shift+Enter is a new line, Esc stops an answer
 
 Everything that waits on the network runs on a thread of its own; Tk is only touched from the window's
 thread, through `_later`.
@@ -30,6 +38,9 @@ log = logging.getLogger(__name__)
 MAC = sys.platform == "darwin"
 PASTE = "⌘V" if MAC else "Ctrl+V"
 SCOPES = ("This note", "This folder", "All notes")
+MANAGE_USAGE = "https://chatgpt.com/settings/usage"
+_COPY_KEYS = {"c", "a", "insert"}
+_MOVE_KEYS = {"Left", "Right", "Up", "Down", "Prior", "Next", "Home", "End"}
 
 
 def settings_path():
@@ -48,11 +59,18 @@ class AskPanel:
         self.topic: tuple | None = None  # what the conversation is about; another subject starts a new one
         self.last: tuple[str, str] | None = None  # the last answer: (what it's called, its text)
         self._jobs: queue.Queue[Callable[[], None]] = queue.Queue()
-        self._cancel: threading.Event | None = None
+        self._asking: threading.Event | None = None  # set to stop the answer being written
+        self._connecting: threading.Event | None = None  # set to stop waiting for a sign-in
+        self._round = 0  # a new chat or another AI: answers still on their way are for an old round
+        self._known: dict[str, bool] = {}  # which services were found connected (asked once per window)
         self._connected = False
-        self.frame = ttk.Frame(parent, padding=(14, 14, 14, 10))
+        self._thinking: str | None = None  # the "Thinking…" animation, while it runs
+        self._wrapping: list[tk.Widget] = []  # labels that wrap to the panel's width
+        self._styles()
+        self.frame = ttk.Frame(parent, style="Panel.TFrame", padding=(16, 14, 16, 12))
         self._build()
-        self.frame.after(60, self._run_jobs)
+        self.frame.bind("<Configure>", self._rewrap)
+        self.frame.after(50, self._run_jobs)
         self.check()
 
     # -- settings -----------------------------------------------------------------------------------------
@@ -85,121 +103,311 @@ class AskPanel:
                 fn()
             except Exception:
                 log.exception("Ask AI")
-        self.frame.after(60, self._run_jobs)
+        self.frame.after(50, self._run_jobs)
 
-    def _background(self, fn: Callable[[], None]) -> None:
+    @staticmethod
+    def _background(fn: Callable[[], None]) -> None:
         threading.Thread(target=fn, name="ask-ai", daemon=True).start()
+
+    # -- the look ------------------------------------------------------------------------------------------
+    def _styles(self) -> None:
+        c, f = self.c, self.f
+        s = ttk.Style(self.w.root)
+        s.configure("Panel.TFrame", background=c["side"])
+        s.configure("Card.TFrame", background=c["bg"])
+        s.configure("Panel.TLabel", background=c["side"], foreground=c["text"])
+        s.configure("PanelHead.TLabel", background=c["side"], foreground=c["text"], font=f["head"])
+        s.configure("PanelMuted.TLabel", background=c["side"], foreground=c["muted"], font=f["small"])
+        s.configure("Card.TLabel", background=c["bg"], foreground=c["text"])
+        s.configure("CardHead.TLabel", background=c["bg"], foreground=c["text"], font=f["bold"])
+        s.configure("Chip.TButton", background=c["bg"], foreground=c["text"], font=f["small"], padding=(9, 3),
+                    relief="flat", borderwidth=0)  # fmt: skip
+        s.map("Chip.TButton", background=[("disabled", c["side"]), ("active", c["hover"])],
+              foreground=[("disabled", c["muted"])])  # fmt: skip
+        s.configure("Close.TButton", background=c["side"], foreground=c["muted"], font=f["head"], padding=(6, 0),
+                    relief="flat", borderwidth=0)  # fmt: skip
+        s.map("Close.TButton", background=[("active", c["hover"])], foreground=[("active", c["text"])])
+        s.map("Accent.TButton", background=[("disabled", c["line"]), ("active", c["accent"])],
+              foreground=[("disabled", c["muted"])])  # fmt: skip
+
+    def _link(self, parent: tk.Widget, text: str, command: Callable[[], None], bg: str | None = None) -> tk.Label:
+        """A small text button."""
+        c = self.c
+        label = tk.Label(parent, text=text, fg=c["accent"], bg=bg or c["side"], font=self.f["small"], cursor="hand2",
+                         padx=0, pady=0)  # fmt: skip
+
+        def click(_e: tk.Event) -> None:
+            if str(label.cget("cursor")) == "hand2":
+                command()
+
+        label.bind("<Button-1>", click)
+        label.bind("<Enter>", lambda _e: label.configure(font=self._underlined))
+        label.bind("<Leave>", lambda _e: label.configure(font=self.f["small"]))
+        return label
+
+    @property
+    def _underlined(self) -> Any:
+        if not hasattr(self, "_underline_font"):
+            from tkinter import font as tkfont
+
+            self._underline_font = tkfont.Font(**{**self.f["small"].actual(), "underline": True})
+        return self._underline_font
+
+    def _rewrap(self, _e: Any = None) -> None:
+        width = max(200, self.frame.winfo_width() - 40)
+        for label in self._wrapping:
+            if label.winfo_exists():
+                label.configure(wraplength=width)
+
+    def _wrapped(self, label: tk.Widget) -> tk.Widget:
+        self._wrapping.append(label)
+        label.configure(wraplength=max(200, self.frame.winfo_width() - 40))
+        return label
 
     # -- layout --------------------------------------------------------------------------------------------
     def _build(self) -> None:
         c, f = self.c, self.f
-        top = ttk.Frame(self.frame)
+        top = ttk.Frame(self.frame, style="Panel.TFrame")
         top.pack(fill="x")
-        ttk.Label(top, text="Ask AI", font=f["head"]).pack(side="left")
-        ttk.Button(top, text="✕", width=3, command=self.w.toggle_ai).pack(side="right")
+        ttk.Label(top, text="✦  Ask AI", style="PanelHead.TLabel").pack(side="left")
+        ttk.Button(top, text="✕", style="Close.TButton", width=2, command=self.w.toggle_ai).pack(side="right")
         self.service_var = tk.StringVar(value=self.service.name)
         pick = ttk.Combobox(
-            top, textvariable=self.service_var, values=[s.name for s in self.services], state="readonly", width=10
+            top, textvariable=self.service_var, values=[s.name for s in self.services], state="readonly", width=9
         )
-        pick.pack(side="right", padx=(0, 6))
-        pick.bind("<<ComboboxSelected>>", lambda _e: self._pick_service())
+        pick.pack(side="right", padx=(0, 8))
+        pick.bind("<<ComboboxSelected>>", lambda _e: (self.frame.focus_set(), self._pick_service()))
 
-        # connecting
-        self.account = ttk.Frame(self.frame)
+        self.account = ttk.Frame(self.frame, style="Panel.TFrame")
         self.account.pack(fill="x", pady=(10, 0))
-        self.status = ttk.Label(self.account, style="Muted.TLabel", wraplength=330, justify="left")
-        self.status.pack(fill="x")
-        self.account_buttons = ttk.Frame(self.account)
-        self.account_buttons.pack(fill="x", pady=(6, 0))
 
-        # about what, and the ready-made requests
-        scope_row = ttk.Frame(self.frame)
-        scope_row.pack(fill="x", pady=(12, 0))
-        ttk.Label(scope_row, text="About", style="Muted.TLabel").pack(side="left")
+        about = ttk.Frame(self.frame, style="Panel.TFrame")
+        about.pack(fill="x", pady=(12, 0))
+        ttk.Label(about, text="About", style="PanelMuted.TLabel").pack(side="left")
         self.scope_var = tk.StringVar(value=self.settings.get("scope", SCOPES[0]))
-        scope = ttk.Combobox(scope_row, textvariable=self.scope_var, values=SCOPES, state="readonly", width=12)
-        scope.pack(side="left", padx=(6, 0))
-        scope.bind("<<ComboboxSelected>>", lambda _e: (self.save_settings(scope=self.scope_var.get()), self.refresh()))
-        self.scope_info = ttk.Label(scope_row, style="Muted.TLabel")
-        self.scope_info.pack(side="left", padx=(8, 0))
-        actions = ttk.Frame(self.frame)
-        actions.pack(fill="x", pady=(8, 0))
-        self.action_buttons = []
-        for i, action in enumerate(ask.ACTIONS):
-            b = ttk.Button(actions, text=action.label, command=lambda a=action: self.send(a.request, a.label))
-            b.grid(row=i // 3, column=i % 3, sticky="we", padx=(0, 4), pady=(0, 4))
-            self.action_buttons.append(b)
-        for col in range(3):
-            actions.columnconfigure(col, weight=1)
+        scope = ttk.Combobox(about, textvariable=self.scope_var, values=SCOPES, state="readonly", width=11)
+        scope.pack(side="left", padx=(8, 0))
+        scope.bind("<<ComboboxSelected>>", lambda _e: (self.frame.focus_set(), self._scope_changed()))
+        self.scope_info = ttk.Label(about, style="PanelMuted.TLabel")
+        self.scope_info.pack(side="left", padx=(8, 0), fill="x", expand=True)
 
-        # the conversation
-        box = ttk.Frame(self.frame)
-        box.pack(fill="both", expand=True, pady=(6, 0))
+        # the conversation (it fills what's left, between "about" and the question box below)
+        bottom = ttk.Frame(self.frame, style="Panel.TFrame")
+        bottom.pack(side="bottom", fill="x")
+        talk = ttk.Frame(self.frame, style="Panel.TFrame")
+        talk.pack(fill="both", expand=True, pady=(10, 8))
         self.chat = tk.Text(
-            box, wrap="word", relief="flat", bd=0, bg=c["side"], fg=c["text"], insertbackground=c["text"],
+            talk, wrap="word", relief="flat", bd=0, bg=c["side"], fg=c["text"], insertbackground=c["side"],
             selectbackground=c["select"], selectforeground=c["text"], inactiveselectbackground=c["select"],
-            font=f["ui"], padx=10, pady=8, spacing1=1, spacing3=4, highlightthickness=0, height=10, cursor="arrow",
+            font=f["ui"], padx=0, pady=4, spacing1=2, spacing3=2, highlightthickness=0, height=8, cursor="arrow",
+            takefocus=0,
         )  # fmt: skip
-        bar = ttk.Scrollbar(box, orient="vertical", command=self.chat.yview, style="Thin.Vertical.TScrollbar")
-        self.chat.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
+        from dictate.notes.window import _autohide
+
+        bar = ttk.Scrollbar(talk, orient="vertical", command=self.chat.yview, style="Thin.Vertical.TScrollbar")
+        self.chat.configure(yscrollcommand=_autohide(bar, side="right", fill="y", padx=(4, 0)))
         self.chat.pack(side="left", fill="both", expand=True)
-        self.chat.tag_configure("you", font=f["bold"], spacing1=10)
-        self.chat.tag_configure("muted", foreground=c["muted"], font=f["small"])
-        self.chat.tag_configure("error", foreground=c["error"])
-        self.chat.bind("<Key>", self._read_only)
-        self._say("Ask about your notes, or pick one of the buttons above.", "muted")
+        block = c["select"]
+        self.chat.tag_configure("you", background=block, lmargin1=10, lmargin2=10, rmargin=10,
+                                lmargincolor=block, rmargincolor=block, spacing1=0, spacing3=0)  # fmt: skip
+        self.chat.tag_configure("pad", font=(f["small"].actual()["family"], 3))
+        self.chat.tag_configure("who", foreground=c["muted"], font=f["small"], spacing1=10)
+        self.chat.tag_configure("muted", foreground=c["muted"], font=f["small"], spacing1=6)
+        self.chat.tag_configure("error", foreground=c["error"], spacing1=6)
+        self.chat.bind("<Key>", self._typed_in_chat)
+        self.chat.bind("<Button-1>", lambda _e: self.chat.focus_set(), add=True)  # (so Ctrl+C copies)
+        self.empty = ttk.Frame(talk, style="Panel.TFrame")
+        ttk.Label(self.empty, text="✦", style="PanelHead.TLabel", foreground=c["accent"]).pack()
+        ttk.Label(self.empty, text="Ask about your notes", style="Panel.TLabel", font=f["bold"]).pack(pady=(4, 2))
+        self.empty_hint = ttk.Label(self.empty, style="PanelMuted.TLabel", justify="center")
+        self.empty_hint.pack()
+        self.empty.place(relx=0.5, rely=0.45, anchor="center")
 
-        self.answer_row = ttk.Frame(self.frame)
-        ttk.Button(self.answer_row, text="Save as note", command=self.save_as_note).pack(side="left")
-        ttk.Button(self.answer_row, text="Add to note", command=self.add_to_note).pack(side="left", padx=(4, 0))
-        ttk.Button(self.answer_row, text="Copy", command=self.copy_answer).pack(side="left", padx=(4, 0))
-
-        # asking
-        ask_box = ttk.Frame(self.frame)
-        ask_box.pack(fill="x", pady=(8, 0))
+        # the shortcuts, the question box and what's under it
+        self.chips = ttk.Frame(bottom, style="Panel.TFrame")
+        self.chips.pack(fill="x")
+        self.action_buttons = [
+            ttk.Button(self.chips, text=action.label, style="Chip.TButton",
+                       command=lambda a=action: self.send(a.request, a.label))
+            for action in ask.ACTIONS
+        ]  # fmt: skip
+        self._chip_rows: list[int] = []
+        self.chips.bind("<Configure>", self._flow_chips)
+        self.box = tk.Frame(bottom, bg=c["bg"], highlightthickness=1, highlightbackground=c["line"],
+                            highlightcolor=c["accent"])  # fmt: skip
+        self.box.pack(fill="x", pady=(8, 0))
         self.question = tk.Text(
-            ask_box, height=3, wrap="word", relief="flat", bd=0, bg=c["field"], fg=c["text"],
-            insertbackground=c["text"], font=f["ui"], padx=8, pady=6, highlightthickness=0, undo=True,
+            self.box, height=3, wrap="word", relief="flat", bd=0, bg=c["bg"], fg=c["text"],
+            insertbackground=c["text"], selectbackground=c["select"], selectforeground=c["text"], font=f["ui"],
+            padx=10, pady=8, highlightthickness=0, undo=True,
         )  # fmt: skip
         self.question.pack(fill="x")
-        self.question.bind("<Return>", lambda _e: (self.send_question(), "break")[1])
-        self.question.bind("<Shift-Return>", lambda _e: None)  # a new line
-        self.question.bind("<KP_Enter>", lambda _e: (self.send_question(), "break")[1])
-        buttons = ttk.Frame(self.frame)
-        buttons.pack(fill="x", pady=(6, 0))
-        self.ask_btn = ttk.Button(buttons, text="Ask", style="Accent.TButton", width=5, command=self.send_question)
+        self.placeholder = tk.Label(self.question, bg=c["bg"], fg=c["muted"], font=f["ui"], cursor="xterm", anchor="w")
+        self.placeholder.bind("<Button-1>", lambda _e: self.question.focus_set())
+        inside = tk.Frame(self.box, bg=c["bg"])
+        inside.pack(fill="x", padx=(10, 6), pady=(0, 6))
+        self.keys_hint = tk.Label(inside, text="Enter to send · Shift+Enter for a new line", bg=c["bg"],
+                                  fg=c["muted"], font=f["small"])  # fmt: skip
+        self.keys_hint.pack(side="left")
+        self.ask_btn = ttk.Button(inside, text="Ask", style="Accent.TButton", width=5, command=self.send_question)
         self.ask_btn.pack(side="right")
-        self.stop_btn = ttk.Button(buttons, text="Stop", width=5, command=self.stop)
-        ttk.Button(buttons, text="New chat", command=self.new_chat).pack(side="left")
-        self.browser_btn = ttk.Button(buttons, text="Open in browser", command=self.open_in_browser)
-        self.browser_btn.pack(side="left", padx=(4, 0))
-        self.note = ttk.Label(self.frame, style="Muted.TLabel", wraplength=330, justify="left")
-        self.note.pack(fill="x", pady=(8, 0))
-        self.usage_link = tk.Label(
-            self.frame, text="Using ChatGPT plan · Manage usage", fg=c["accent"], bg=c["bg"], cursor="hand2",
-            font=self.f["small"],
-        )  # fmt: skip
-        self.usage_link.bind("<Button-1>", lambda _e: webbrowser.open("https://chatgpt.com/settings/usage"))
+        self.stop_btn = ttk.Button(inside, text="Stop", width=5, command=self.stop)
+        for seq in ("<Return>", "<KP_Enter>"):
+            self.question.bind(seq, lambda _e: (self.send_question(), "break")[1])
+        self.question.bind("<Shift-Return>", lambda _e: None)  # (Tk's own: a new line)
+        self.question.bind("<Escape>", lambda _e: self.stop())
+        for seq in ("<<Modified>>", "<FocusIn>", "<FocusOut>"):
+            self.question.bind(seq, lambda _e: self._placeholder(), add=True)
+        self.question.bind("<KeyRelease>", lambda _e: self._update_ask(), add=True)
 
-    def _read_only(self, e: tk.Event) -> str | None:
-        """The conversation can be selected and copied, not typed in."""
-        copy = e.keysym.lower() in ("c", "a", "insert") and (e.state & (0x8 if MAC else 0x4))
-        return None if copy or e.keysym in ("Left", "Right", "Up", "Down", "Prior", "Next") else "break"
+        under = ttk.Frame(bottom, style="Panel.TFrame")
+        under.pack(fill="x", pady=(8, 0))
+        self._link(under, "New chat", self.new_chat).pack(side="left")
+        self.browser_link = self._link(under, "Open in browser instead", self.open_in_browser)
+        self.browser_link.pack(side="left", padx=(14, 0))
+        self.privacy = self._wrapped(ttk.Label(bottom, style="PanelMuted.TLabel", justify="left"))
+        self.privacy.pack(fill="x", pady=(6, 0))
+
+    # -- small pieces of the look ----------------------------------------------------------------------------
+    def _flow_chips(self, e: tk.Event) -> None:
+        """The shortcuts side by side, on as many lines as the panel's width needs."""
+        rows, used, row = [], 0, 0
+        for b in self.action_buttons:
+            need = b.winfo_reqwidth() + 6
+            if used and used + need > e.width:
+                row, used = row + 1, 0
+            rows.append(row)
+            used += need
+        if rows == self._chip_rows:
+            return  # (laying them out again would only bring the same event back)
+        self._chip_rows = rows
+        column = 0
+        for i, (b, r) in enumerate(zip(self.action_buttons, rows, strict=True)):
+            column = 0 if i == 0 or rows[i - 1] != r else column + 1
+            b.grid(row=r, column=column, sticky="w", padx=(0, 6), pady=(0, 6))
+
+    def _wrap_in(self, label: tk.Widget, container: tk.Widget, spare: int = 2) -> None:
+        """`label` wraps at its container's width, whatever that turns out to be."""
+        container.bind("<Configure>", lambda e: label.configure(wraplength=max(120, e.width - spare)), add=True)
+
+    def _placeholder(self) -> None:
+        q = self.question
+        q.edit_modified(False)
+        empty = not q.get("1.0", "end-1c")
+        if empty and not self._thinking:
+            if self._connected:
+                text = "Ask a question about your notes…"
+            else:
+                text = f"Connect {self.service.name} above to ask…"
+            self.placeholder.configure(text=text)
+            self.placeholder.place(x=10, y=8)
+        else:
+            self.placeholder.place_forget()
+        self._update_ask()
+
+    def _typed_in_chat(self, e: tk.Event) -> str | None:
+        """The conversation can be selected and copied. Anything typed there goes into the question box."""
+        command = e.state & (0x8 if MAC else 0x4)
+        if command and e.keysym.lower() in _COPY_KEYS:
+            return None
+        if e.keysym in _MOVE_KEYS:
+            return None
+        if e.char and e.char.isprintable() and not command:
+            self.question.focus_set()
+            self.question.insert("end", e.char)
+            self._placeholder()
+        return "break"
+
+    def _set_empty(self) -> None:
+        if self.chat.get("1.0", "end-1c").strip():
+            self.empty.place_forget()
+        else:
+            self.empty.place(relx=0.5, rely=0.45, anchor="center")
+
+    def _at_bottom(self) -> bool:
+        return self.chat.yview()[1] > 0.98
+
+    def _write(self, text: str, *tags: str) -> None:
+        follow = self._at_bottom()
+        self.chat.insert("end-1c", text, tags)
+        if follow:
+            self.chat.see("end")
+        self._set_empty()
+
+    def _say(self, text: str, tag: str = "muted") -> None:
+        self._write(text + "\n", tag)
+
+    def _you(self, text: str) -> None:
+        self._write("\n", "you", "pad")
+        self._write(text.strip() + "\n", "you")
+        self._write("\n", "you", "pad")
+        self.chat.see("end")
+
+    def _drop_actions(self) -> None:
+        if "actions" in self.chat.mark_names():
+            self.chat.delete("actions", "actions_end")
+            self.chat.mark_unset("actions", "actions_end")
+
+    def _show_actions(self) -> None:
+        """What to do with the last answer, right under it."""
+        self._drop_actions()
+        row = tk.Frame(self.chat, bg=self.c["side"])
+        for i, (label, command) in enumerate(
+            (("Save as note", self.save_as_note), ("Add to note", self.add_to_note), ("Copy", self.copy_answer))
+        ):
+            self._link(row, label, command).pack(side="left", padx=(0 if i == 0 else 14, 0))
+        self.chat.mark_set("actions", "end-1c")
+        self.chat.mark_gravity("actions", "left")
+        self.chat.window_create("end-1c", window=row, pady=4)
+        self.chat.insert("end-1c", "\n")
+        self.chat.mark_set("actions_end", "end-1c")
+        self.chat.mark_gravity("actions_end", "left")
+        self.chat.see("end")
+
+    def _think(self, step: int = 0) -> None:
+        """"Thinking…" with its dots going, until the first words come."""
+        if self._thinking is None:
+            return
+        dots = "." * (step % 3 + 1)
+        self.chat.delete("thinking", "thinking_end")
+        self.chat.insert("thinking", f"Thinking{dots}", ("muted",))
+        self._thinking = self.chat.after(450, lambda: self._think(step + 1))
+
+    def _start_thinking(self) -> None:
+        self.chat.mark_set("thinking", "end-1c")
+        self.chat.mark_gravity("thinking", "left")
+        self.chat.insert("end-1c", "\n")
+        self.chat.mark_set("thinking_end", "end-2c")
+        self.chat.mark_gravity("thinking_end", "right")
+        self._thinking = "starting"
+        self._think()
+        self.chat.see("end")
+
+    def _stop_thinking(self) -> None:
+        if self._thinking is not None:
+            if self._thinking != "starting":
+                self.chat.after_cancel(self._thinking)
+            self._thinking = None
+            self.chat.delete("thinking", "thinking_end")
 
     # -- connecting ----------------------------------------------------------------------------------------
     def _pick_service(self) -> None:
         name = self.service_var.get()
         self.service = next(s for s in self.services if s.name == name)
         self.save_settings(service=self.service.id)
+        if self._connecting is not None:
+            self._connecting.set()
         self.new_chat()
         self.check()
 
-    def check(self) -> None:
-        """Find out (in the background) whether the chosen service is ready to use."""
+    def check(self, *, again: bool = False) -> None:
+        """Is the chosen service ready to use? Found out once per window (in the background), unless `again`."""
         service = self.service
+        if not again and service.id in self._known:
+            self._checked(service, self._known[service.id])
+            return
         self._connected = False
-        self._show_account("Checking…", [])
+        self._show_account(f"Checking {service.name}…")
         self.refresh()
 
         def work() -> None:
@@ -213,6 +421,7 @@ class AskPanel:
         self._background(work)
 
     def _checked(self, service: Service, ok: bool) -> None:
+        self._known[service.id] = ok
         if service is not self.service:
             return
         self._connected = ok
@@ -220,58 +429,111 @@ class AskPanel:
         name = service.name
         if ok:
             who = f" as {service.account()}" if service.account() else ""
-            other = [("Use a different account", lambda: self.connect(other=True))] if service.id == "chatgpt" else []
-            self._show_account(
-                f"Connected{who}, using {service.how}.",
-                [*other, ("Disconnect", self.disconnect)],
-            )
+            links: list[tuple[str, Callable[[], None]]] = []
+            if service.id == "chatgpt":  # (OpenAI asks apps to show this while your plan is used)
+                links += [("Manage usage", lambda: webbrowser.open(MANAGE_USAGE)),
+                          ("Switch account", lambda: self.connect(other=True))]  # fmt: skip
+            links.append(("Disconnect", self.disconnect))
+            self._show_account(f"Connected{who}, using {service.how}", links=links, ok=True)
             return
         if service.id == "chatgpt":
-            self._show_account(
-                "Use your own ChatGPT plan (Go, Plus, Pro or Business): sign in on ChatGPT's page in your browser, "
-                "and allow Dictate there. No API key needed.",
+            self._card(
+                "Connect ChatGPT",
+                "Use your own ChatGPT plan (Go, Plus, Pro or Business). You sign in on ChatGPT's page in your "
+                "browser and allow Dictate there. No API key needed.",
                 [("Continue with ChatGPT", self.connect)],
             )
         elif service.id == "claude" and not getattr(service, "installed", lambda: True)():
             from dictate.notes import claude_cli
 
-            self._show_account(
-                "Claude works with your own Claude plan (Pro or Max) through Claude Code, Anthropic's free "
-                "command-line app. Install it once, by running this in a terminal (PowerShell on Windows):\n\n"
+            self._card(
+                "Install Claude Code first",
+                "Claude works with your own Claude plan (Pro or Max) through Claude Code, Anthropic's free app. "
+                "Install it once: paste this in a terminal (PowerShell on Windows), then come back.\n\n"
                 f"{claude_cli.INSTALL_COMMAND}",
-                [("Copy the command", lambda: self._copy(claude_cli.INSTALL_COMMAND, "Copied.")),
-                 ("Instructions", lambda: webbrowser.open(claude_cli.INSTALL_PAGE)),
-                 ("Check again", self.check)],
+                [("Copy the command", lambda: self._copy(claude_cli.INSTALL_COMMAND, "Copied the command.")),
+                 ("I've installed it", lambda: self.check(again=True))],
+                [("Instructions", lambda: webbrowser.open(claude_cli.INSTALL_PAGE))],
             )  # fmt: skip
         elif service.id == "claude":
-            self._show_account(
-                "Sign in with your Claude plan: Claude Code opens Claude's page in your browser. (If it asks for a "
-                "code, it's in the terminal window that opens with it.)",
+            self._card(
+                "Connect Claude",
+                "Use your own Claude plan. Claude Code opens Claude's sign-in page in your browser (if it asks "
+                "for a code, it's in the small window that opens with it).",
                 [("Sign in to Claude", self.connect)],
             )
         else:
-            self._show_account(
-                f"Google and xAI only let other apps use {name} with an API key (paid per use, often cheap). "
-                f"Or use “Open in browser” below with your {name} subscription.",
-                [(f"Add {name} API key", self.add_key), ("Get a key", lambda: webbrowser.open(service.key_url))],  # type: ignore[attr-defined]
+            key_url = getattr(service, "key_url", "")
+            self._card(
+                f"Connect {name}",
+                f"{name} works in other apps with an API key only (paid per use, often cheap). Or use “Open in "
+                f"browser instead” below, with your {name} subscription.",
+                [("Add an API key", self.add_key)],
+                [("Get a key", lambda: webbrowser.open(key_url))] if key_url else [],
             )
 
-    def _show_account(self, text: str, buttons: list[tuple[str, Callable[[], None]]]) -> None:
-        self.status.configure(text=text)
-        for child in self.account_buttons.winfo_children():
+    def _clear_account(self) -> None:
+        for child in self.account.winfo_children():
+            if child in self._wrapping:
+                self._wrapping.remove(child)
             child.destroy()
-        for i, (label, command) in enumerate(buttons):
-            style = "Accent.TButton" if i == 0 and not self._connected else "TButton"
-            ttk.Button(self.account_buttons, text=label, style=style, command=command).pack(
-                side="left", padx=(0 if i == 0 else 4, 0)
+
+    def _show_account(
+        self, text: str, links: list[tuple[str, Callable[[], None]]] | None = None, *, ok: bool = False
+    ) -> None:
+        """One quiet line, with small links under it."""
+        self._clear_account()
+        line = ttk.Frame(self.account, style="Panel.TFrame")
+        line.pack(fill="x")
+        if ok:
+            dark = self.c.get("bg", "#fff").lower() < "#80"
+            ttk.Label(line, text="●", style="PanelMuted.TLabel", foreground="#3fb950" if dark else "#1f9d55").pack(
+                side="left", anchor="n", padx=(0, 6)
             )
+        label = ttk.Label(line, text=text, style="PanelMuted.TLabel", justify="left")
+        label.pack(side="left", fill="x", expand=True)
+        self._wrap_in(label, line, spare=22 if ok else 2)
+        if links:
+            row = ttk.Frame(self.account, style="Panel.TFrame")
+            row.pack(fill="x", pady=(2, 0))
+            for i, (label, command) in enumerate(links):
+                self._link(row, label, command).pack(side="left", padx=(0 if i == 0 else 14, 0))
+
+    def _card(
+        self,
+        title: str,
+        text: str,
+        buttons: list[tuple[str, Callable[[], None]]],
+        links: list[tuple[str, Callable[[], None]]] | None = None,
+    ) -> None:
+        """What to do to connect: a few words and one main button."""
+        self._clear_account()
+        card = tk.Frame(self.account, bg=self.c["bg"], highlightthickness=1, highlightbackground=self.c["line"])
+        card.pack(fill="x")
+        inner = ttk.Frame(card, style="Card.TFrame", padding=(12, 10, 12, 12))
+        inner.pack(fill="x")
+        ttk.Label(inner, text=title, style="CardHead.TLabel").pack(anchor="w")
+        body = ttk.Label(inner, text=text, style="Card.TLabel", justify="left", font=self.f["small"])
+        body.pack(fill="x", pady=(4, 10))
+        self._wrap_in(body, inner, spare=26)
+        row = ttk.Frame(inner, style="Card.TFrame")
+        row.pack(fill="x")
+        for i, (label, command) in enumerate(buttons):
+            ttk.Button(row, text=label, style="Accent.TButton" if i == 0 else "TButton", command=command).pack(
+                side="left", padx=(0 if i == 0 else 6, 0)
+            )
+        for label, command in links or []:
+            self._link(row, label, command, bg=self.c["bg"]).pack(side="right")
 
     def connect(self, other: bool = False) -> None:
         service = self.service
         cancel = threading.Event()
-        self._cancel = cancel
-        self._show_account(f"Finish signing in in your browser… (Dictate waits for {service.name}.)",
-                           [("Cancel", cancel.set)])  # fmt: skip
+        self._connecting = cancel
+        self._card(
+            f"Waiting for {service.name}…",
+            "Finish signing in in your browser, then come back here.",
+            [("Cancel", cancel.set)],
+        )
 
         def work() -> None:
             error = ""
@@ -284,36 +546,41 @@ class AskPanel:
             except Exception as e:
                 log.exception("connecting %s", service.name)
                 error = f"Something went wrong ({e})."
-            self._later(lambda: self._connect_done(service, error))
+            self._later(lambda: self._connect_done(service, cancel, error))
 
         self._background(work)
 
-    def _connect_done(self, service: Service, error: str) -> None:
-        if error:
+    def _connect_done(self, service: Service, cancel: threading.Event, error: str) -> None:
+        if self._connecting is cancel:
+            self._connecting = None
+        if error and not cancel.is_set():
             messagebox.showwarning(f"Connect {service.name}", error, parent=self.w.root)
-        elif service.id == "chatgpt" and not self.settings.get("chatgpt_welcomed"):
-            self.save_settings(chatgpt_welcomed=True)
+        elif not error and not cancel.is_set() and service.id == "chatgpt" and not self.settings.get("chatgpt_hello"):
+            self.save_settings(chatgpt_hello=True)
             messagebox.showinfo(
                 "You're using your ChatGPT plan",
                 "Ask AI now uses your ChatGPT plan's usage, shared with ChatGPT itself. You can set a limit for "
                 "Dictate in ChatGPT's settings › Usage.",
                 parent=self.w.root,
             )
+        self._known.pop(service.id, None)
         if service is self.service:
-            self.check()
+            self.check(again=True)
+            self.question.focus_set()
 
     def disconnect(self) -> None:
         service = self.service
         if not messagebox.askyesno(f"Disconnect {service.name}", f"Disconnect {service.name} from Dictate?",
                                    parent=self.w.root):  # fmt: skip
             return
+        self._show_account(f"Disconnecting {service.name}…")
 
         def work() -> None:
             try:
                 service.disconnect()
             except Exception:
                 log.exception("disconnecting %s", service.name)
-            self._later(self.check)
+            self._later(lambda: self.check(again=True))
 
         self._background(work)
 
@@ -324,7 +591,7 @@ class AskPanel:
                           "the system keychain (the same one online dictation uses).")  # fmt: skip
         if not key:
             return
-        self._show_account("Checking the key…", [])
+        self._show_account("Checking the key…")
 
         def work() -> None:
             error = ""
@@ -334,79 +601,111 @@ class AskPanel:
                 error = e.message
             except Exception as e:
                 error = f"The key couldn't be saved ({e})."
-            self._later(lambda: (error and messagebox.showwarning(service.name, error, parent=self.w.root),
-                                 self.check()))  # fmt: skip
+            self._later(lambda: self._key_done(service, error))
 
         self._background(work)
 
+    def _key_done(self, service: Service, error: str) -> None:
+        if error:
+            messagebox.showwarning(service.name, error, parent=self.w.root)
+        self.check(again=True)
+
     # -- what it's about -----------------------------------------------------------------------------------
-    def _notes(self) -> tuple[list, str, tuple]:
-        """The notes to send, what they are (for people), and what the conversation is about."""
+    def _scope(self) -> tuple[str, int, tuple]:
+        """What the questions are about, for people; how many notes; and what the conversation is about. Quick:
+        only counts, no note's text."""
         w, store = self.w, self.w.store
         scope = self.scope_var.get()
         if scope == "This note":
             note = store.get(w.note_id) if w.note_id is not None else None
             if note is None or note.deleted is not None:
-                return [], "no note open", ("note", None)
-            return [note], f"“{note.display_title}”", ("note", note.id)
-        if scope == "This folder" and w.view[0] == "folder":
+                return "Open a note first", 0, ("note", None)
+            return note.display_title, 1, ("note", note.id)
+        counts = store.counts()
+        if scope == "This folder":
+            if w.view[0] != "folder":
+                return "Pick a folder on the left", 0, ("folder", None)
             folder = w.view[1]
-            return store.search(folder_id=folder), store.folder_path(folder), ("folder", folder)
-        return store.search(), "all notes", ("all",)
+            n = sum(counts.get(i, 0) for i in store.subtree(folder or 0))
+            return f"{store.folder_path(folder)} · {n} note{'s' * (n != 1)}", n, ("folder", folder)
+        n = sum(counts.values())
+        return f"{n} note{'s' * (n != 1)}", n, ("all",)
+
+    def _notes(self) -> tuple[list, str, tuple]:
+        """The notes themselves (only when they're sent)."""
+        store = self.w.store
+        what, _, topic = self._scope()
+        if topic[0] == "note":
+            note = store.get(topic[1]) if topic[1] is not None else None
+            return ([note] if note else []), f"“{what}”", topic
+        if topic[0] == "folder":
+            return (store.search(folder_id=topic[1]) if topic[1] is not None else []), what, topic
+        return store.search(), "all notes", topic
+
+    def _scope_changed(self) -> None:
+        self.save_settings(scope=self.scope_var.get())
+        self.refresh()
 
     def refresh(self) -> None:
         """After the open note, the folder or the service changed."""
-        notes, what, _ = self._notes()
-        n = len(notes)
-        self.scope_info.configure(text=what if self.scope_var.get() == "This note" else f"{n} note{'s' * (n != 1)}")
-        busy = self._cancel is not None and not self._cancel.is_set() and self.stop_btn.winfo_ismapped()
-        ready = self._connected and not busy and bool(notes)
-        for b in [*self.action_buttons, self.ask_btn]:
-            b.configure(state="normal" if ready else "disabled")
-        self.browser_btn.configure(state="normal" if notes else "disabled")
-        self.note.configure(text=f"Your notes go to {self.service.name} only when you ask, through {self.service.how}.")
-        show_usage = self.service.id == "chatgpt" and self._connected
-        if show_usage and not self.usage_link.winfo_ismapped():
-            self.usage_link.pack(anchor="w", pady=(2, 0))
-        elif not show_usage:
-            self.usage_link.pack_forget()
+        what, n, _ = self._scope()
+        self.scope_info.configure(text=what)
+        self._ready = self._connected and self._asking is None and n > 0
+        for b in self.action_buttons:
+            b.configure(state="normal" if self._ready else "disabled")
+        self.browser_link.configure(fg=self.c["accent"] if n else self.c["muted"], cursor="hand2" if n else "arrow")
+        self.privacy.configure(text=f"Your notes go to {self.service.name} only when you ask.")
+        if self._asking is None:
+            self.empty_hint.configure(
+                text="Type a question below, or start with a shortcut." if self._connected
+                else f"Connect {self.service.name} above to start."
+            )
+        self._placeholder()
+
+    def _update_ask(self) -> None:
+        if self._asking is not None:
+            return
+        typed = bool(self.question.get("1.0", "end-1c").strip())
+        self.ask_btn.configure(state="normal" if getattr(self, "_ready", False) and typed else "disabled")
 
     # -- asking --------------------------------------------------------------------------------------------
     def send_question(self) -> None:
         text = self.question.get("1.0", "end-1c").strip()
-        if text and str(self.ask_btn.cget("state")) != "disabled":
+        if text and getattr(self, "_ready", False):
             self.question.delete("1.0", "end")
             self.send(text, text)
 
     def send(self, request: str, label: str) -> None:
+        if self._asking is not None:
+            return
         self.w.save_now()  # what's in the editor right now
         notes, what, topic = self._notes()
         if not notes:
             return
         if topic != self.topic and self.history:
             self.history = []
-            self._say(f"New conversation, about {what}", "muted")
+            self._say(f"New conversation, about {what}")
         self.topic = topic
         text, used, total = ask.gather(notes, {n.folder_id: self.w.store.folder_path(n.folder_id) for n in notes})
         turns = ask.build_turns(text, self.history, request)
-        self._say(label, "you")
+        self._drop_actions()
+        self._you(label)
         if used < total:
-            self._say(f"(Only the {used} most recently edited of {total} notes fit at once.)", "muted")
+            self._say(f"Only the {used} most recently edited of {total} notes fit at once.")
+        self._write(f"{self.service.name}\n", "who")
         self.chat.mark_set("answer", "end-1c")
         self.chat.mark_gravity("answer", "left")
-        self._say("…", "muted")
+        self._start_thinking()
         cancel = threading.Event()
-        self._cancel = cancel
-        self.answer_row.pack_forget()
+        self._asking = cancel
         self.ask_btn.pack_forget()
         self.stop_btn.pack(side="right")
+        self.keys_hint.configure(text="Esc to stop")
         self.refresh()
-        service, pieces = self.service, []
-        started = [False]
+        service, round_ = self.service, self._round
 
         def piece(text: str) -> None:
-            pieces.append(text)
-            self._later(lambda: self._append(text, first=not started[0]) or started.__setitem__(0, True))
+            self._later(lambda: self._append(text, round_))
 
         def work() -> None:
             error: ServiceError | None = None
@@ -420,54 +719,70 @@ class AskPanel:
             except Exception as e:
                 log.exception("asking %s", service.name)
                 error = ServiceError(f"Something went wrong ({e}).")
-            self._later(lambda: self._done(cancel, label, request, answer, error))
+            self._later(lambda: self._done(cancel, round_, label, request, answer, error))
 
         self._background(work)
 
-    def _append(self, text: str, first: bool) -> None:
-        if first:
+    def _append(self, text: str, round_: int) -> None:
+        if round_ != self._round:
+            return  # for a conversation that's been cleared
+        if self._thinking is not None:  # the first words: they take the place of "Thinking…"
+            self._stop_thinking()
             self.chat.delete("answer", "end-1c")
-        self.chat.insert("end-1c", text)
-        self.chat.see("end")
+        self._write(text)
 
-    def _done(self, cancel: threading.Event, label: str, request: str, answer: str, error: ServiceError | None) -> None:
-        stopped = cancel.is_set()
-        self._cancel = None
-        self.stop_btn.pack_forget()
-        self.ask_btn.pack(side="right")
+    def _done(
+        self, cancel: threading.Event, round_: int, label: str, request: str, answer: str, error: ServiceError | None
+    ) -> None:
+        if self._asking is cancel:
+            self._asking = None
+            self.stop_btn.pack_forget()
+            self.ask_btn.pack(side="right")
+            self.keys_hint.configure(text="Enter to send · Shift+Enter for a new line")
+        if round_ != self._round:
+            self.refresh()
+            return
+        self._stop_thinking()
         self.chat.delete("answer", "end-1c")
         if error is not None:
-            self._say(error.message, "error")
+            self._write(error.message + "\n", "error")
             if error.link:
                 link_label, url = error.link
-                self._say(f"{link_label}: {url}", "muted")
+                row = tk.Frame(self.chat, bg=self.c["side"])
+                self._link(row, link_label, lambda: webbrowser.open(url)).pack(side="left")
+                self.chat.window_create("end-1c", window=row)
+                self.chat.insert("end-1c", "\n")
             if isinstance(error, NeedsConnecting):
-                self.check()
-        elif stopped:
-            self._say("(Stopped.)", "muted")
+                self._known.pop(self.service.id, None)
+                self.check(again=True)
+        elif cancel.is_set():
+            self._say("Stopped.")
         else:
             answer = ask.plain(answer)
-            self.chat.insert("end-1c", answer + "\n")
+            self._write(answer + "\n")
             self.history += [Turn("user", request), Turn("assistant", answer)]
             self.last = (label, answer)
-            self.answer_row.pack(fill="x", pady=(6, 0), before=self.question.master)
+            self._show_actions()
         self.chat.see("end")
         self.refresh()
+        if self.w.root.focus_get() is None or str(self.w.root.focus_get()).startswith(str(self.frame)):
+            self.question.focus_set()
 
     def stop(self) -> None:
-        if self._cancel is not None:
-            self._cancel.set()
+        if self._asking is not None:
+            self._asking.set()
 
     def new_chat(self) -> None:
         self.stop()
+        self._round += 1
+        self._stop_thinking()
         self.history, self.topic, self.last = [], None, None
-        self.answer_row.pack_forget()
         self.chat.delete("1.0", "end")
-        self._say("Ask about your notes, or pick one of the buttons above.", "muted")
-
-    def _say(self, text: str, tag: str = "") -> None:
-        self.chat.insert("end-1c", text + "\n", (tag,) if tag else ())
-        self.chat.see("end")
+        for mark in ("actions", "actions_end", "answer", "thinking", "thinking_end"):
+            if mark in self.chat.mark_names():
+                self.chat.mark_unset(mark)
+        self._set_empty()
+        self.refresh()
 
     # -- the answer ----------------------------------------------------------------------------------------
     def save_as_note(self) -> None:
@@ -476,12 +791,25 @@ class AskPanel:
         label, answer = self.last
         notes, what, _ = self._notes()
         about = notes[0].display_title if len(notes) == 1 else what
-        title = f"{label}: {about}" if label in {a.label for a in ask.ACTIONS} else label
+        title = (f"{label}: {about}" if label in {a.label for a in ask.ACTIONS} else label)[:120]
         folder = self.w.view[1] if self.w.view[0] == "folder" else (notes[0].folder_id if len(notes) == 1 else None)
-        self.w.store.add_note(folder, title[:120], answer)
+        note_id = self.w.store.add_note(folder, title, answer)
         self.w.reload_folders()
         self.w.reload_notes()
-        self._say(f"Saved as the note “{title[:120]}”.", "muted")
+        self._drop_actions()
+        row = tk.Frame(self.chat, bg=self.c["side"])
+        ttk.Label(row, text=f"Saved as “{title}”", style="PanelMuted.TLabel").pack(side="left")
+        self._link(row, "Open it", lambda: self._open_note(note_id)).pack(side="left", padx=(10, 0))
+        self.chat.window_create("end-1c", window=row)
+        self.chat.insert("end-1c", "\n")
+        self.chat.see("end")
+
+    def _open_note(self, note_id: int) -> None:
+        w = self.w
+        if w.notes.exists(f"n{note_id}"):
+            w.notes.selection_set(f"n{note_id}")
+            w.notes.see(f"n{note_id}")
+        w.open_note(note_id)
 
     def add_to_note(self) -> None:
         if self.last is None or self.w.note_id is None:
@@ -493,7 +821,7 @@ class AskPanel:
         body.insert("end-1c", ("\n\n" if end.strip() and not end.endswith("\n\n") else "") + self.last[1])
         body.see("end")
         self.w.save_now()
-        self._say("Added to the end of the open note (Undo takes it back).", "muted")
+        self._say("Added to the end of the open note (Undo there takes it back).")
 
     def copy_answer(self) -> None:
         if self.last is not None:
@@ -503,7 +831,7 @@ class AskPanel:
         root = self.w.root
         root.clipboard_clear()
         root.clipboard_append(text)
-        self._say(said, "muted")
+        self._say(said)
 
     def open_in_browser(self) -> None:
         """No connecting needed: the request and the notes go on the clipboard, for the service's own page."""

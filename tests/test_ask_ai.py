@@ -457,8 +457,17 @@ def test_the_window_has_an_ask_ai_panel(tmp_path, monkeypatch) -> None:
         assert panel.frame.winfo_width() >= 300  # really on screen, not squeezed past the edge
         assert right <= window.root.winfo_rootx() + window.root.winfo_width() + 2
         deadline = time.monotonic() + 3
-        while str(panel.ask_btn.cget("state")) == "disabled" and time.monotonic() < deadline:
+        while not getattr(panel, "_ready", False) and time.monotonic() < deadline:
             window.root.update()
+        assert panel.placeholder.winfo_ismapped()  # the question box says what it's for
+        panel.chat.focus_force()
+        window.root.update()
+        for key in ("h", "i"):  # typing in the conversation goes into the question box
+            panel.chat.event_generate("<KeyPress>", keysym=key)
+        window.root.update()
+        assert panel.question.get("1.0", "end-1c") == "hi" and not panel.placeholder.winfo_ismapped()
+        assert str(panel.ask_btn.cget("state")) == "normal"
+        panel.question.delete("1.0", "end")
         panel.send(ask.ACTIONS[2].request, "Quiz")
         while panel.last is None and time.monotonic() < deadline + 3:
             window.root.update()

@@ -206,8 +206,9 @@ it like anywhere else: click into a note, hold the hotkey and speak.
 
 Click **✦ Ask AI** under the folders (or press Ctrl+J; ⌘J on a Mac). A panel opens on the right:
 pick the AI at the top, what it's about (**This note**, **This folder** or **All notes**), then a
-button (**Summary**, **Study guide**, **Quiz**, **Flashcards**, **To-dos**) or type a question and
-press Enter. You can ask follow-up questions. Under an answer: **Save as note** (a new note in the
+shortcut (**Summary**, **Study guide**, **Quiz**, **Flashcards**, **To-dos**) or type a question in the
+box at the bottom and press Enter (Shift+Enter for a new line, Esc to stop an answer). You can ask
+follow-up questions. Under an answer: **Save as note** (a new note in the
 same folder), **Add to note** (at the end of the open note) or **Copy**.
 
 Connecting, the first time:
@@ -221,7 +222,7 @@ Connecting, the first time:
   in your browser.
 - **Gemini** and **Grok** need an API key (paid per use; Google and xAI don't let other apps use
   their plans). If you set one up for online dictation, it's already there.
-- **Open in browser** works with all four, with no connecting: it copies your question and the
+- **Open in browser instead** works with all four, with no connecting: it copies your question and the
   notes, and opens that AI's own website, where you paste them.
 
 Your notes only go to the AI you picked, and only when you ask. The AI can only answer: it can't

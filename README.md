@@ -209,7 +209,7 @@ saved as a new note. Each service is connected in the best way it officially all
 | Claude | your Claude plan, through Claude Code (`claude -p`), which signs in in the browser | Anthropic doesn't let other apps offer Claude sign-in themselves |
 | Gemini, Grok | an API key (the one from online mode, if set) | Google and xAI don't let other apps use their plans |
 
-**Open in browser** works with any of them, without connecting: it copies the request and the notes and
+**Open in browser instead** works with any of them, without connecting: it copies the request and the notes and
 opens the service's website. The AI never gets tools: Claude Code runs with `--tools ""`, no extensions
 (MCP, skills, hooks, plugins) and no saved chat, in an empty folder. A note holding text that reads like
 instructions (a transcribed video, say) can only spoil an answer. The ChatGPT sign-in is kept in the system
