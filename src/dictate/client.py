@@ -408,6 +408,7 @@ class Client:
                     if not dropping and not self.conn.send(item[1]):
                         dropping = True
                     self.indicator.heartbeat()
+                    self.indicator.level(item[1])  # the waveform
                     self._type_updates()
                 elif kind == "cancel":
                     if not dropping:

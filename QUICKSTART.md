@@ -144,9 +144,9 @@ a red line = can't reach the PC or the online service (open the menu: the first 
 
 ### Is it listening?
 
-While Dictate listens, a small **● Recording** badge appears at the top of your screen (and next to
-the title in the Notes window). After you let go it says **● Transcribing…** until your text arrives,
-then disappears. You can keep typing and clicking: the badge never gets in the way.
+While Dictate listens, a small dark badge appears at the top of your screen: a red microphone and a
+waveform that moves as you speak (and a red dot next to the title in the Notes window). After you let
+go it turns amber and says **Transcribing…** until your text arrives, then disappears. You can keep typing and clicking: the badge never gets in the way.
 
 ### Typing as you speak
 

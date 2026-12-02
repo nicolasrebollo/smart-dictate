@@ -137,7 +137,7 @@ Spoken punctuation works in Spanish and French too ("coma", "punto y aparte", "a
 stays a word: "the trial period", "a new line of products", "the Oxford comma". The AI cleanup never
 answers or acts on what you dictate, and if its output looks wrong the plain transcript is used.
 
-### Type as I speak, and the Recording badge
+### Type as I speak, and the recording badge
 
 With **Type as I speak** ticked in the menu, words appear about a second after you say them, instead of
 all at once when you let go. The phrase being spoken is transcribed a few times a second; about a
@@ -166,8 +166,9 @@ while it asks. Turning Dictate off, quitting, updating, changing the hotkey or c
 ask the same. `confirm_cancel = false` in `[client]` turns the question off. (Esc while you hold the key
 cancels at once, as before.)
 
-While Dictate listens, a small **● Recording** badge shows at the top of the screen (red, pulsing),
-then **● Transcribing…** (amber) until the text arrives. It never takes the focus and clicks go
+While Dictate listens, a small dark badge shows at the top of the screen: a red microphone (a speaker for
+computer audio) and a waveform that moves with the sound, then an amber wave and **Transcribing…** until
+the text arrives. It never takes the focus and clicks go
 through it. The Notes window shows the same dot next to its title. To hide the badge, set
 `indicator = false` in the `[client]` settings.
 

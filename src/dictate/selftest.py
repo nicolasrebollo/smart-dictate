@@ -115,15 +115,17 @@ def _checks() -> dict[str, str]:
 
     def badge() -> str:
         if sys.platform == "darwin":
-            from AppKit import NSPanel  # noqa: F401
+            from AppKit import NSImage, NSImageView, NSPanel  # noqa: F401
+            from Foundation import NSData  # noqa: F401
+        from dictate.indicator import Animator, BadgeArt, Levels
 
-            import dictate.indicator  # noqa: F401
-
-            return "AppKit ready"
-        from dictate.indicator import RED, render_badge
-
-        img = render_badge("Recording", RED, 1.5)
-        return f"{img.size[0]}x{img.size[1]}"
+        levels = Levels()
+        levels.push(bytes([0, 16]) * 640)  # some sound: the waveform moves
+        anim = Animator(levels, BadgeArt(2.0, shadow=sys.platform != "darwin"))
+        anim.set("listening", "", False)
+        img = anim.next(0.0)
+        anim.set("working", "Transcribing…", True)
+        return f"{img.size[0]}x{img.size[1]}, then {anim.next(0.0).size[0]} wide"
 
     def typing() -> str:
         """Typing as you speak: everything it uses from the system is there (nothing is typed here)."""
