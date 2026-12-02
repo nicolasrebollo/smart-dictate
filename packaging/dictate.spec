@@ -18,6 +18,8 @@ MAC = sys.platform == "darwin"
 hidden = [
     "dictate.cloud.speech", "dictate.cloud.chat", "dictate.cloud.claude", "dictate.cloud.keys",
     "dictate.engine", "dictate.server", "dictate.modes", "dictate.notes.window", "dictate.updates", "dictate.indicator", "sqlite3",
+    "dictate.live", "dictate.typer", "dictate.notes.ai_panel", "dictate.notes.chatgpt", "dictate.notes.claude_cli",
+    "dictate.notes.services", "dictate.notes.ask", "http.server",
 ]
 if MAC:
     hidden += ["pystray._darwin", "PyObjCTools.AppHelper", "Quartz", "ApplicationServices", "AppKit",
