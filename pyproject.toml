@@ -17,7 +17,7 @@ dependencies = [
     "pystray>=0.19",
     "pillow>=11",
     "keyring>=25",  # API keys for online mode live in the system keychain, not the settings file
-    "anthropic>=2.14",  # Claude, for the AI cleanup in online mode
+    "anthropic>=2.17.0",  # Claude, for the AI cleanup in online mode
 ]
 
 [project.optional-dependencies]

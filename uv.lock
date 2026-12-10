@@ -40,7 +40,7 @@ wheels = [
 
 [[package]]
 name = "anthropic"
-version = "2.14.0"
+version = "2.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -52,9 +52,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/ca/714857a41e333b9292b1db0d642d46256d27b3efe4697df642286ca23ad9/anthropic-2.14.0.tar.gz", hash = "sha256:afb02f4df8efba429ff769bbfd71340d8b244b41ba42c073a45cc307702549fe", size = 2090851, upload-time = "2026-11-24T21:01:49.208Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c6/66/8f44d58654a75742db49a98c469d6faf33b48d67686a7d3f878af6ba90b8/anthropic-2.17.0.tar.gz", hash = "sha256:1be6bc44c4eca7e439432737e4af5c7a2d4935c5ebbf7b24cb75560c238a5934", size = 2232634, upload-time = "2026-12-03T18:31:51.1Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5d/27/8bbae12e619497c651f35fec779389ab04e6b7b92b022f94390ec82be973/anthropic-2.14.0-py3-none-any.whl", hash = "sha256:5cf986851f61c0858ac88c6f7c28490369a68ff4a89c309849605b764da0664d", size = 2726387, upload-time = "2026-11-24T21:01:46.861Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/c0/760c78d1d3cc1f083468aaeeed5bb69475bab7a331ec04201617842c3e7f/anthropic-2.17.0-py3-none-any.whl", hash = "sha256:0fdabdad0430b23d10329ffbc6f1704bdef5c98e262898ecd210161623b0668a", size = 2889194, upload-time = "2026-12-03T18:31:49.388Z" },
 ]
 
 [[package]]
@@ -190,7 +190,7 @@ name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
+    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz", hash = "sha256:7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5", size = 880623, upload-time = "2026-09-30T15:30:04.884Z" }
 wheels = [
@@ -274,8 +274,8 @@ cpu = [
 ]
 server = [
     { name = "numpy" },
-    { name = "onnx-asr", extra = ["gpu", "hub"], marker = "(sys_platform == 'linux' or sys_platform == 'win32' or extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
-    { name = "onnxruntime-gpu", extra = ["cuda", "cudnn"], marker = "(sys_platform == 'linux' or sys_platform == 'win32' or extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
+    { name = "onnx-asr", extra = ["gpu", "hub"], marker = "(sys_platform == 'linux' and extra == 'extra-7-dictate-server') or (sys_platform == 'win32' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
+    { name = "onnxruntime-gpu", extra = ["cuda", "cudnn"], marker = "(sys_platform == 'linux' and extra == 'extra-7-dictate-server') or (sys_platform == 'win32' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
     { name = "rapidfuzz" },
     { name = "soundfile" },
 ]
@@ -292,18 +292,18 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=2.14" },
+    { name = "anthropic", specifier = ">=2.17.0" },
     { name = "keyring", specifier = ">=25" },
     { name = "numpy", marker = "extra == 'cloud'", specifier = ">=2" },
     { name = "numpy", marker = "extra == 'cpu'", specifier = ">=2" },
     { name = "numpy", marker = "extra == 'server'", specifier = ">=2" },
-    { name = "onnx-asr", extras = ["gpu", "hub"], marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'server'", specifier = ">=0.12" },
+    { name = "onnx-asr", extras = ["gpu", "hub"], marker = "(sys_platform == 'linux' and extra == 'server') or (sys_platform == 'win32' and extra == 'server')", specifier = ">=0.12" },
     { name = "onnx-asr", extras = ["hub"], marker = "extra == 'cpu'", specifier = ">=0.12" },
     { name = "onnxruntime", marker = "sys_platform == 'darwin' and extra == 'cloud'", specifier = ">=1.23,<1.24" },
     { name = "onnxruntime", marker = "sys_platform == 'darwin' and extra == 'cpu'", specifier = ">=1.23,<1.24" },
     { name = "onnxruntime", marker = "extra == 'cloud'", specifier = ">=1.23" },
     { name = "onnxruntime", marker = "extra == 'cpu'", specifier = ">=1.23" },
-    { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'server'", specifier = ">=1.32.0" },
+    { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], marker = "(sys_platform == 'linux' and extra == 'server') or (sys_platform == 'win32' and extra == 'server')", specifier = ">=1.32.0" },
     { name = "pillow", specifier = ">=11" },
     { name = "platformdirs", specifier = ">=4" },
     { name = "pynput", marker = "sys_platform == 'win32'", specifier = ">=1.8" },
@@ -825,8 +825,8 @@ name = "nvidia-cudnn-cu13"
 version = "9.28.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", version = "13.10.0.20", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'win32' or extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
-    { name = "nvidia-cublas", version = "13.10.1.6", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'win32' or extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
+    { name = "nvidia-cublas", version = "13.10.0.20", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
+    { name = "nvidia-cublas", version = "13.10.1.6", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'win32' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/08/b2/e50ec98e7d746d194aafab84dfb5a49b29ba1934441ddc613833ea0bdac7/nvidia_cudnn_cu13-9.28.1.4-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:759b6a4919951ed8ec603dec97b96f6a6396c8269b95b3d345526e2471fb433d", size = 597008823, upload-time = "2026-11-06T21:49:26.555Z" },
@@ -1281,8 +1281,8 @@ name = "pynput"
 version = "1.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "evdev", marker = "'linux' in sys_platform or (extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
-    { name = "python-xlib", marker = "'linux' in sys_platform or (extra == 'extra-7-dictate-cloud' or extra == 'extra-7-dictate-cpu') and extra == 'extra-7-dictate-server'" },
+    { name = "evdev", marker = "'linux' in sys_platform or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
+    { name = "python-xlib", marker = "'linux' in sys_platform or (extra == 'extra-7-dictate-cloud' and extra == 'extra-7-dictate-server') or (extra == 'extra-7-dictate-cpu' and extra == 'extra-7-dictate-server')" },
     { name = "six" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/86/c6/e2d415610cfbc78308bee44218a46124aaa3301b1df08814df819b2254a1/pynput-1.8.2.tar.gz", hash = "sha256:f493c87157cd3861b4468f7f896857051762f44ed26f1b641e7cc5840a457087", size = 82818, upload-time = "2026-05-12T19:11:39.464Z" }
