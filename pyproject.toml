@@ -25,7 +25,7 @@ dependencies = [
 # recognition and the AI cleanup run on the online service you choose.
 cloud = [
     "numpy>=2",
-    "rapidfuzz>=3",
+    "rapidfuzz>=3.14.7",
     "onnxruntime>=1.23",
     "onnxruntime>=1.23,<1.24; sys_platform == 'darwin'",  # the last version with Intel Mac wheels (macOS 13+)
 ]
@@ -35,7 +35,7 @@ server = [
     "onnx-asr[gpu,hub]>=0.12; sys_platform == 'win32' or sys_platform == 'linux'",
     "onnxruntime-gpu[cuda,cudnn]>=1.32.0; sys_platform == 'win32' or sys_platform == 'linux'",
     "soundfile>=0.13",
-    "rapidfuzz>=3",
+    "rapidfuzz>=3.14.7",
 ]
 # The same server on the processor only, for any PC without an NVIDIA card (the Windows app's
 # "This computer's processor" installs this): int8 speech recognition, a small cleanup model.
@@ -45,7 +45,7 @@ cpu = [
     "onnxruntime>=1.23",
     "onnxruntime>=1.23,<1.24; sys_platform == 'darwin'",
     "soundfile>=0.13",
-    "rapidfuzz>=3",
+    "rapidfuzz>=3.14.7",
 ]
 
 [project.scripts]
